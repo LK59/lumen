@@ -72,7 +72,8 @@ your own library and devices.
 Lumen handles the whole chain that feeds the `<video>` element. It reads the file by byte ranges, demuxes
 Matroska and MP4, writes fragmented MP4, manages the Media Source buffers (seeks, buffer limits per browser,
 recovery after a decode error) and runs its own audio pipeline. That is about 20,000 lines of TypeScript with a
-test suite of the same size.
+test suite of the same size. The [engine reference](lumen-core/docs/ENGINE.md) describes each part, with the
+measurement behind each rule.
 
 The engine is not new. It comes from [Laterna](https://github.com/LK59/laterna), a self-hosted cinema front end
 for Jellyfin, where it is the player. From September to early December 2026 it played there nearly 2,900
@@ -107,6 +108,10 @@ over, transcoding included. If playback breaks midway, for instance when a phone
 in the background, Lumen reopens the file at the same position; if that keeps failing, the regular player takes
 over there.
 
+In detail: [the remux pipeline](lumen-core/docs/ENGINE.md#the-remux-pipeline),
+[the audio chain](lumen-core/docs/ENGINE.md#audio), [seeks](lumen-core/docs/ENGINE.md#seek-lifecycle) and
+[loss and rebuild](lumen-core/docs/ENGINE.md#loss-and-rebuild).
+
 ## Where it applies
 
 - Lumen acts in the Jellyfin web client: Chrome, Edge, Firefox and Safari.
@@ -130,7 +135,7 @@ audio. The video is always decoded by the browser.
 
 | | Played through Lumen | Handed back to the regular player |
 |---|---|---|
-| Containers | Matroska (MKV), MP4 including fragmented MP4 | everything else (AVI, MPEG-TS, DVD and Blu-ray folders, ISO), live TV |
+| Containers | Matroska (MKV), MP4 | fragmented MP4, everything else (AVI, MPEG-TS, DVD and Blu-ray folders, ISO), live TV |
 | Video, if the browser decodes it | H.264, HEVC 8-bit and 10-bit, AV1 | VP8, VP9, MPEG-2, MPEG-4 ASP, VC-1 |
 | HDR | HDR10. Dolby Vision over HEVC: as Dolby Vision where the browser accepts it, otherwise on its HDR10 base layer | Dolby Vision without a base layer (profile 5), where the browser does not accept Dolby Vision |
 | Audio copied as it is | AAC, Opus, FLAC, AC-3 and E-AC-3, each where the browser accepts it | |
@@ -138,7 +143,9 @@ audio. The video is always decoded by the browser.
 
 What happens to a given file depends on the browser, and Lumen asks the browser rather than assuming. Safari
 plays AC-3, E-AC-3 and HEVC natively, so Lumen copies those as they are. Chrome does not play the Dolby audio
-formats, so Lumen decodes them. A browser without an HEVC decoder gets the regular player for HEVC files.
+formats, so Lumen decodes them. A browser without an HEVC decoder gets the regular player for HEVC files. The questions asked of the browser and
+the exact reasons for declining a file are in [Path selection](lumen-core/docs/ENGINE.md#path-selection); the
+limits of the engine are in [Known limitations](lumen-core/docs/ENGINE.md#known-limitations).
 
 Details:
 
@@ -147,8 +154,11 @@ Details:
   brightness the file announces, so that a title announcing a very high peak is not shown too dark.
 - **Multichannel audio** that had to be decoded stays multichannel after re-encoding: 5.1 stays 5.1, and 7.1 is
   kept where the browser's encoder produces eight channels and folded to 5.1 elsewhere (always on Apple
-  systems). For Atmos and DTS:X, you get the channel bed. Re-encoding is lossy, as a server transcode is.
-- **Audio that starts well after the picture** is padded with silence, so playback starts on the first frame.
+  systems). For Atmos and DTS:X, you get the channel bed. Re-encoding is lossy, as a server transcode is. See
+  [Audio](lumen-core/docs/ENGINE.md#audio) and, for who reorders the channels on each browser,
+  [Channel order](lumen-core/docs/ENGINE.md#channel-order-who-converts-measured).
+- **Audio that starts well after the picture** is padded with silence, so playback starts on the first frame
+  ([details](lumen-core/docs/ENGINE.md#sound-that-starts-after-the-picture)).
 - **Changing the audio track** reopens the stream on the new track at the current position.
 - **Subtitles** are the web client's own. As usual, the server extracts an embedded track when you select one.
   Text subtitles are aligned with the picture; ASS and image subtitles (PGS) are drawn by the web client's own
@@ -208,6 +218,16 @@ Dashboard > Lumen:
 
 The browser console also says what Lumen is doing (`[Lumen] ...`), including why it declined a file. The
 messages are in English; the reason the engine gives for declining a file is in French.
+
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [`lumen-core/docs/ENGINE.md`](lumen-core/docs/ENGINE.md) | The engine reference, with its diagrams: path selection, the remux pipeline, Media Source delivery and the buffer limits per browser, audio and channel order, seeks, loss and rebuild, known limitations, and a map of every file |
+| [`docs/jellyfin-web-bridge.md`](docs/jellyfin-web-bridge.md) | How the bridge fits into the Jellyfin web client |
+| [`lumen-core/README.md`](lumen-core/README.md) | Building the engine, its public API and the test page |
+| [`lumen-core/benches/README.md`](lumen-core/benches/README.md) | The byte-identity benches and the comparison against Jellyfin |
+| [`plugin/README.md`](plugin/README.md) | The plugin: its web bridge and its server side, and how they are built |
 
 ## Source
 

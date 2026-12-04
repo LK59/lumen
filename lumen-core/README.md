@@ -7,6 +7,14 @@ cannot play (TrueHD, DTS, AC-3, FLAC and others, in WebAssembly) before re-encod
 
 It knows nothing about the application hosting it. What it asks of its host is in [`src/host.ts`](src/host.ts).
 
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [`docs/ENGINE.md`](docs/ENGINE.md) | The technical reference: how each module works, the rule it follows and the measurement behind it, with diagrams of the engine, of one playback, of the audio chain, of a seek and of a loss |
+| [`benches/README.md`](benches/README.md) | The byte-identity benches and the comparison against Jellyfin |
+| [`../docs/jellyfin-web-bridge.md`](../docs/jellyfin-web-bridge.md) | How the Jellyfin web client hosts the engine |
+
 ## What is here
 
 | Folder | Contents |
@@ -79,6 +87,7 @@ audio track change, and records what the browser actually loaded and decoded.
 
 The engine comes from [Laterna](https://github.com/LK59/laterna) (`src/lib/webcodecs/`), extracted without any
 change of behaviour: the benches in `benches/` compare its output with the original's, byte for byte. The code
-comments are in French and refer to Laterna documents (`DECISIONS.md §...`, `DOC-TECH.md`).
+comments are in French and refer to Laterna documents (`DECISIONS.md §...`, `DOC-TECH.md`); the
+[engine reference](docs/ENGINE.md#where-the-code-comments-point) says which of its sections carries each rule.
 
 AGPL-3.0, like Laterna.
