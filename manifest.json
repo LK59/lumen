@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/LK59/lumen/main/plugin/logo.png",
     "versions": [
       {
+        "version": "0.1.18.0",
+        "changelog": "A damaged stretch in a file now goes to the regular player at once instead of freezing, and an AAC track the browser refuses to copy is reopened decoded instead of being transcoded by the server.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/LK59/lumen/main/releases/lumen_0.1.18.0.zip",
+        "checksum": "a00d6ca103ea4d0200d2dc8689296b38",
+        "timestamp": "2026-12-04T17:53:01Z"
+      },
+      {
         "version": "0.1.17.0",
         "changelog": "A lighter playback journal: each opening now records only its position, how long the picture was held and how long playback took to start.",
         "targetAbi": "10.10.0.0",

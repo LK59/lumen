@@ -141,6 +141,10 @@ interface State {
   rebuilds: { at: number; seconds: number }[];
   /** Une reconstruction est en cours : la position où elle rouvre, que le lecteur rend en attendant. */
   rebuilding: number | null;
+  /** Le nombre de réouvertures lancées : chacune ne rend l'état que si elle est encore la dernière. */
+  reopens: number;
+  /** Ce flux a déjà été rouvert pour décoder un AAC que le navigateur refusait en copie — voir `open`. */
+  pceRetried: boolean;
   /** Un saut demandé pendant une reconstruction, servi dès qu'elle aboutit. */
   seekAfterRebuild: number | null;
   /** La dernière position jouée : une source perdue peut avoir remis l'horloge de l'élément à zéro. */
@@ -337,7 +341,7 @@ class LumenPlayer {
   isLocalPlayer = true;
 
   constructor(deps: Deps) {
-    const state: State = { deps, standby: null, order: null, adopted: null, playback: null, opening: 0, verdicts: new Map(), settings: new Map(), recorder: null, recorderServerId: undefined, askedAt: null, element: null, busy: 0, seekTarget: null, steps: {}, stepsFrom: 0, offered: null, current: null, rebuilds: [], rebuilding: null, seekAfterRebuild: null, lastPosition: 0, wasPaused: false, handedOver: false, onRangeRefused: null };
+    const state: State = { deps, standby: null, order: null, adopted: null, playback: null, opening: 0, verdicts: new Map(), settings: new Map(), recorder: null, recorderServerId: undefined, askedAt: null, element: null, busy: 0, seekTarget: null, steps: {}, stepsFrom: 0, offered: null, current: null, rebuilds: [], rebuilding: null, reopens: 0, pceRetried: false, seekAfterRebuild: null, lastPosition: 0, wasPaused: false, handedOver: false, onRangeRefused: null };
     states.set(this, state);
     instance = this;
     // Dès la construction, et non à l'adoption du lecteur de jellyfin-web : celle-ci n'arrive qu'à la
@@ -587,6 +591,7 @@ function lumenPrototype(base: Adopted): object {
               watchForNext(state, target, options.item!);
               state.current = { element: target, options };
               state.rebuilds = [];
+              state.pceRetried = false;
               state.wasPaused = false;
               return open(self, target, options);
             };
@@ -1165,7 +1170,7 @@ function hostFor(state: State, core: Core, item: JellyfinItem) {
 /** Ce que la sonde dit en cours de lecture ; rebranché sur l'ouverture qui la reprend. */
 interface ProbeHooks {
   onWarning: (warning: { code: string; detail?: unknown }) => void;
-  onError: (message: string, kind?: "network" | "playback") => void;
+  onError: (message: string, kind?: "network" | "playback", facts?: Record<string, unknown>) => void;
 }
 
 /**
@@ -1212,7 +1217,7 @@ function ask(state: State, engine: Core, item: JellyfinItem, source: JellyfinMed
       return track;
     },
     onWarning: (warning) => hooks.onWarning(warning),
-    onError: (message, kind) => hooks.onError(message, kind),
+    onError: (message, kind, facts) => hooks.onError(message, kind, facts),
     ...options,
   });
 }
@@ -1341,9 +1346,19 @@ async function open(self: LumenPlayer, element: HTMLVideoElement, options: Strea
     onWarning: (warning) => log("engine warning:", warning.code, warning.detail ?? ""),
     // Le moteur a épuisé ses reprises sur cette source. On la rouvre à la même position, quelques
     // fois ; au-delà, c'est une erreur de lecture pour jellyfin-web, qui renégocie et transcode.
-    onError: (message, kind) => {
+    onError: (message, kind, facts) => {
       if (states.get(self)!.opening !== mine) return;
       log("the engine gave up:", message);
+      // Un passage abîmé du fichier (des octets qui ne sont plus ceux que le conteneur annonce). Le moteur
+      // a lu jusqu'à lui et le nomme : rouvrir au même endroit retombe dessus. Ignoré jusqu'au 04/12/2026,
+      // ce signal passait pour une perte ordinaire, et le film était rouvert trois fois pour rien avant
+      // d'être rendu. ffmpeg, lui, franchit ces octets : jellyfin-web reprend tout de suite.
+      if (facts?.unreadableZone === true) {
+        log("unreadable stretch in the file, handing over to the regular player");
+        handOver(self, "mediadecodeerror");
+        return;
+      }
+      if (retryPceDecoded(message)) return;
       void rebuild(self, kind === "network" ? "network" : "source lost").then((rebuilt) => {
         if (!rebuilt) handOver(self, kind === "network" ? "network" : "mediadecodeerror");
       });
@@ -1353,6 +1368,22 @@ async function open(self: LumenPlayer, element: HTMLVideoElement, options: Strea
   // la différence : il redemande, puis attend 48 s que le réseau revienne — c'est juste dans Laterna, où
   // l'autre lecteur a besoin du même réseau. Ici jellyfin-web sait transcoder : au quatrième refus
   // rapproché (le moteur a épuisé ses tentatives sur un morceau), on lui rend la main tout de suite.
+  // Une piste AAC dont les canaux sont décrits par un PCE est copiée telle quelle là où le navigateur
+  // la prend. S'il la refuse avant la première image, le moteur retient le refus (`takePceCopyRefusal`,
+  // vrai une seule fois) et la même ouverture, refaite, décode la piste. Sans ce geste, que l'hôte fait
+  // dans Laterna, le refus finissait ici en transcodage par le serveur. Une fois par flux, et jamais
+  // après une image : une panne plus tard ne dit rien de cette copie.
+  let pictured = false;
+  const retryPceDecoded = (message: string): boolean => {
+    const current = state.current;
+    if (pictured || state.pceRetried || !current || !engine.takePceCopyRefusal(message)) return false;
+    state.pceRetried = true;
+    log("the browser refused this AAC track as it is, reopening with the track decoded");
+    void reopen(self, current, startSeconds, resume?.paused ?? false).then((reopened) => {
+      if (!reopened) handOver(self, "mediadecodeerror");
+    });
+    return true;
+  };
   let refusals = 0;
   let lastRefusal = 0;
   state.onRangeRefused = (status) => {
@@ -1409,7 +1440,19 @@ async function open(self: LumenPlayer, element: HTMLVideoElement, options: Strea
   // lui-même un film rouvert en pause, sans qu'aucun `play()` ne soit appelé.
   if (resume?.paused) element.autoplay = false;
   watchOpening(state, element, startSeconds, () => state.opening === mine);
-  const playback = await probe.start(element);
+  void nextFrame(element, 60_000).then((at) => {
+    if (at === null || state.opening !== mine) return;
+    pictured = true;
+    engine.notePceCopyWorked();
+  });
+  let playback: Playback;
+  try {
+    playback = await probe.start(element);
+  } catch (error) {
+    // Le même refus, quand il fait échouer l'ouverture au lieu d'arriver par `onError`.
+    if (state.opening === mine && retryPceDecoded(error instanceof Error ? error.message : String(error))) return;
+    throw error;
+  }
   step(state, "started");
   if (state.opening !== mine) {
     playback.destroy();
@@ -1501,6 +1544,9 @@ async function rebuild(self: LumenPlayer, why: string): Promise<boolean> {
 /** Ferme la source et la rouvre sur le même élément, à `seconds` : le geste commun à une reconstruction et à un changement de piste. */
 async function reopen(self: LumenPlayer, current: NonNullable<State["current"]>, seconds: number, paused: boolean): Promise<boolean> {
   const state = states.get(self)!;
+  // Une réouverture peut en déclencher une autre avant d'avoir fini (un AAC refusé en copie, rouvert
+  // décodé) : c'est alors la dernière qui rend l'état, pas celle-ci.
+  const turn = ++state.reopens;
   state.rebuilding = seconds;
   close(state, true);
   try {
@@ -1513,14 +1559,14 @@ async function reopen(self: LumenPlayer, current: NonNullable<State["current"]>,
     } finally {
       state.busy -= 1;
     }
-    if (state.current !== current) return true;
+    if (state.current !== current || state.reopens !== turn) return true;
     const wanted = state.seekAfterRebuild;
     state.rebuilding = null;
     state.seekAfterRebuild = null;
     if (wanted !== null) void state.playback?.seek(wanted);
     return true;
   } catch (error) {
-    if (state.current !== current) return true;
+    if (state.current !== current || state.reopens !== turn) return true;
     state.rebuilding = null;
     log("could not reopen:", error instanceof Error ? error.message : error);
     return false;

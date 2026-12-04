@@ -17,6 +17,10 @@ export type { PlayerWarning } from "./engine/playerWarning";
 export type { DialogueMode } from "./engine/dialogueEnhance";
 export type { TrackPreferences } from "./support/trackPreferences";
 export { NetworkUnavailable, SessionEnded } from "./engine/byteSource";
+// Un AAC à PCE copié tel quel que le navigateur refuse avant la première image : l'hôte le demande ici à
+// chaque panne d'ouverture (vrai une fois, le refus est gardé) et rouvre, la piste est alors décodée ;
+// à la première image, il dit que la copie a tenu. Sans ces deux appels, ce refus n'était qu'une panne.
+export { takePceCopyRefusal, notePceCopyWorked } from "./engine/aacPceProbe";
 
 // --- sous-titres dans un fichier à part ----------------------------------------------------------
 export { ExternalSubtitleTrack, type ExternalSubtitleSource } from "./engine/externalSubtitles";
