@@ -75,9 +75,10 @@ recovery after a decode error) and runs its own audio pipeline. That is about 20
 test suite of the same size.
 
 The engine is not new. It comes from [Laterna](https://github.com/LK59/laterna), a self-hosted cinema front end
-for Jellyfin, where it is the player. There it has played more than 3,000 sessions of over 800 titles for 25
-viewers since September 2026, about 650 hours: on iPhone, iPad, Mac, Windows and Android, in Safari, Chrome,
-Firefox and Edge.
+for Jellyfin, where it is the player. From September to early December 2026 it played there nearly 2,900
+sessions of 337 films and 82 series (over 1,000 films and episodes) for 24 viewers on about 50 devices, more
+than 670 hours of viewing: on iPhone, iPad, Mac, Windows, Android and Linux, in Safari, Chrome, Firefox and
+Edge. These figures count only the sessions this engine played, not those Laterna handed to the server.
 
 On the viewer's device it stays light:
 
