@@ -224,6 +224,10 @@ run on GitHub at every publication, and the plugin is built there (`.github/work
 `plugin/package.sh` builds the engine, the bridge and the plugin, and produces the plugin folder and its
 archive. The code comments are in French.
 
+Like Laterna, Lumen is written with [Claude Code](https://claude.com/claude-code), Anthropic's coding assistant,
+under the direction of its maintainer; the commits say so in a `Co-Authored-By` line. What ships is decided and
+tested by the maintainer, on real devices and a real library.
+
 ## Licenses
 
 Lumen is released under AGPL-3.0, like [Laterna](https://github.com/LK59/laterna), which it comes from.

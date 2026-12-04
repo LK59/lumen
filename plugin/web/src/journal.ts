@@ -32,8 +32,8 @@ export interface PlaybackEntry {
   /**
    * Les ouvertures du moteur sur l'élément (la première, puis chaque réouverture), quatre au plus : la
    * position demandée, combien de temps l'image a été retenue et ce qui l'a levée (`frame`, `position`,
-   * `guard`, `cap`), les premiers événements de l'élément et ses premières images présentées
-   * (`[ms, position de l'image, position de l'élément, saut en cours, secondes en mémoire devant, readyState]`), en ms depuis l'ouverture.
+   * `guard`), et le temps entre la première image et la suivante (`startMs`) — au-delà d'une seconde,
+   * c'est le gel de Safari à l'ouverture.
    */
   openings?: OpeningTrace[];
   /** Chaque saut, de l'ordre à la première image après lui. */
@@ -55,8 +55,7 @@ export interface OpeningTrace {
   target: number;
   heldMs?: number;
   shownBy?: string;
-  marks: Record<string, number>;
-  frames: number[][];
+  startMs: number;
 }
 
 /** En dessous, une attente ne se voit pas : le navigateur en signale de très brèves en continu. */

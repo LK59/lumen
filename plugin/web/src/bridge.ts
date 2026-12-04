@@ -902,24 +902,25 @@ const HOLD_TOLERANCE_SECONDS = 1;
 const HOLD_GUARD_MS = 1500;
 /** Sans aucune donnée au bout de ce délai, la retenue tombe : l'élément a peut-être changé de mains. */
 const HOLD_CAP_MS = 15_000;
-/** Les premières images relevées par ouverture, pour le journal. */
-const TRACED_FRAMES = 8;
 let holdCount = 0;
 
 /**
- * Suit une ouverture du moteur sur l'élément : relève ses premiers événements et ses premières images
- * pour le journal et, quand elle part d'une position (reprise, changement de piste, reconstruction),
- * garde l'image cachée jusqu'à ce que cette position soit à l'écran.
+ * Suit une ouverture du moteur sur l'élément : quand elle part d'une position (reprise, changement de
+ * piste, reconstruction), garde l'image cachée jusqu'à ce que cette position soit à l'écran, et note
+ * pour le journal combien de temps l'image a été retenue puis combien le film a mis à partir.
  *
  * Symptôme d'origine (enregistrements d'écran sur iPhone, le 24/11/2026) : à un changement de piste son,
  * une image d'un autre plan apparaissait 0,2 s, puis un noir, puis le film ; la même image passait à
- * l'ouverture d'une reprise. Hypothèse non vérifiée faute de Safari au banc : l'image clé d'où le
- * décodage repart, quelques secondes avant la position, montrée le temps d'y arriver. Le relevé
- * (`openings` du journal : la position de chaque image présentée) est là pour le confirmer ou l'infirmer.
+ * l'ouverture d'une reprise. Avec la retenue, l'enregistrement du même geste ne montre plus que le noir.
  *
  * L'image se montre à la première de ces preuves : une image présentée à la position, hors saut ; ou,
  * pour un navigateur qui n'annoncerait pas les images d'un élément caché, l'élément lui-même posé à la
  * position avec de quoi l'afficher. Deux gardes pour qu'elle ne reste jamais cachée.
+ *
+ * `startMs`, de la première image à la suivante, mesure le gel de Safari à l'ouverture : l'image est
+ * là, la lecture annoncée, et l'horloge ne part qu'à la poussée du moteur (`FROZEN_CLOCK_MS`), 1,7 à
+ * 2,5 s plus tard sur certaines reprises. Le relevé détaillé qui l'a établi (événements, mémoire devant
+ * la position, huit images) a été retiré une fois la cause connue ; ces deux nombres suffisent à le suivre.
  */
 function watchOpening(state: State, element: HTMLVideoElement, target: number, alive: () => boolean): void {
   // Une retenue par ouverture : celle d'une ouverture remplacée ne lève pas celle de la suivante.
@@ -928,58 +929,44 @@ function watchOpening(state: State, element: HTMLVideoElement, target: number, a
     const from = performance.now();
     const since = () => Math.round(performance.now() - from);
     const holding = target >= HOLD_FROM_SECONDS;
-    const marks: Record<string, number> = {};
-    const frames: number[][] = [];
     let shown: { heldMs: number; shownBy: string } | null = null;
+    let firstFrameAt: number | null = null;
     let reported = false;
     let guard: ReturnType<typeof setTimeout> | undefined;
-    // Les secondes de film en mémoire devant la position : ce qui dit si une image figée attend des
-    // octets (rien devant) ou le navigateur (de quoi lire, et pourtant rien ne bouge).
-    const ahead = () => {
-      const { buffered, currentTime } = element;
-      for (let i = 0; i < buffered.length; i += 1) if (buffered.start(i) <= currentTime + 0.1 && currentTime <= buffered.end(i)) return Math.round((buffered.end(i) - currentTime) * 10) / 10;
-      return 0;
-    };
-    const types = ["loadeddata", "canplay", "canplaythrough", "seeked", "play", "playing", "waiting", "stalled", "pause", "timeupdate"];
+    const types = ["loadeddata", "canplay", "seeked", "playing", "timeupdate"];
     const show = (by: string) => {
       if (shown) return;
       shown = { heldMs: since(), shownBy: by };
       clearTimeout(guard);
+      for (const type of types) element.removeEventListener(type, onEvent);
       if (holding) releasePicture(element, reason);
     };
-    // Le relevé part une fois ses images réunies, ou au bout du délai : il couvre ainsi le démarrage de la
-    // lecture après la première image, là où une reprise restait figée jusqu'à deux secondes sur iPhone
-    // (journal du 24/11/2026) sans que rien ne dise ce qu'elle attendait.
-    const report = (why?: string) => {
+    const report = (startMs: number | null) => {
       if (reported) return;
       reported = true;
-      show(why ?? "report");
+      show("end");
       clearTimeout(cap);
-      for (const type of types) element.removeEventListener(type, onEvent);
       // Une ouverture remplacée entre-temps (autre flux, fermeture) n'a rien à dire de celle qui suit.
-      if (alive()) state.recorder?.openingTrace({ target: Math.round(target * 10) / 10, ...(holding && shown ? shown : {}), marks, frames });
+      if (alive() && startMs !== null) state.recorder?.openingTrace({ target: Math.round(target), ...(holding && shown ? shown : {}), startMs });
     };
     const there = (seconds: number) => !element.seeking && seconds >= target - HOLD_TOLERANCE_SECONDS;
-    const onEvent = (event: Event) => {
-      if (!alive()) return report("replaced");
-      marks[event.type] ??= since();
-      if (shown) return;
+    const onEvent = () => {
+      if (!alive()) return report(null);
       // Les premières données sont là : à partir d'ici, l'image ne peut plus attendre longtemps.
-      if (holding) guard ??= setTimeout(() => show("guard"), HOLD_GUARD_MS);
-      if (!holding || (element.readyState >= 2 && there(element.currentTime))) show("position");
+      guard ??= setTimeout(() => show("guard"), HOLD_GUARD_MS);
+      if (element.readyState >= 2 && there(element.currentTime)) show("position");
     };
-    for (const type of types) element.addEventListener(type, onEvent);
-    const cap = setTimeout(() => report("cap"), HOLD_CAP_MS);
+    if (holding) for (const type of types) element.addEventListener(type, onEvent);
+    const cap = setTimeout(() => report(null), HOLD_CAP_MS);
     if (holding) holdPicture(element, reason);
     if (typeof element.requestVideoFrameCallback !== "function") return;
     const onFrame = (_now: number, meta: { mediaTime: number }) => {
-      if (!alive()) return report("replaced");
+      if (!alive()) return report(null);
       if (reported) return;
-      // [ms depuis l'ouverture, position de l'image, position de l'élément, saut en cours, secondes en
-      //  mémoire devant, readyState]
-      frames.push([since(), Math.round(meta.mediaTime * 100) / 100, Math.round(element.currentTime * 100) / 100, element.seeking ? 1 : 0, ahead(), element.readyState]);
       if (!holding || there(meta.mediaTime)) show("frame");
-      if (frames.length >= TRACED_FRAMES) return report();
+      // La deuxième image : le film est parti.
+      if (firstFrameAt !== null && !element.seeking) return report(since() - firstFrameAt);
+      if (!element.seeking) firstFrameAt ??= since();
       element.requestVideoFrameCallback?.(onFrame);
     };
     element.requestVideoFrameCallback(onFrame);
