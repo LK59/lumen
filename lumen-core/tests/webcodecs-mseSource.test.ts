@@ -740,7 +740,7 @@ describe("MseSource", () => {
       await MseSource.attach(video, heavyRemuxer(200), PLAN, { onError: vi.fn() });
       await until(() => traceText().includes("budget WebKit mobile"), "le budget écrit dans la trace");
       await new Promise((r) => setTimeout(r, 50));
-      // 105 Mo à 4 Mo/s : ~26 s en tout. L'avance s'arrête bien avant les trente secondes.
+      // 105 Mio à 4 Mo/s : ~26 s en tout. L'avance s'arrête bien avant les trente secondes.
       expect(video.buffered.end(0)).toBeLessThan(24);
       expect(traceText()).toMatch(/budget WebKit mobile : 110 Mo d'image, 6 Mo de son/);
     });

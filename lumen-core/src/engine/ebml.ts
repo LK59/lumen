@@ -49,7 +49,13 @@ export function readVarSize(bytes: Uint8Array, at: number): { value: number | nu
     if (byte !== 0xff) allOnes = false;
     value = value * 256 + byte;
   }
-  return { value: allOnes ? null : value, width };
+  if (allOnes) return { value: null, width };
+  // Past 2^53 a JavaScript number no longer holds every integer, so the size read would be
+  // silently wrong (revue externe du 30/11/2026). No real file comes near — a 40 GB segment is
+  // 2^35 — so such a value can only be damage: refused like any other unreadable size, which ends
+  // the walk where the old wrong value already did (it ran past its parent).
+  if (!Number.isSafeInteger(value)) return null;
+  return { value, width };
 }
 
 /** A signed variable-length integer, as used by lacing. */

@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/LK59/lumen/main/plugin/logo.png",
     "versions": [
       {
+        "version": "0.1.19.0",
+        "changelog": "A damaged Matroska file can no longer make the player fetch and hold a huge header in memory, and an index point that lies outside the file no longer ends the film at a seek.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/LK59/lumen/main/releases/lumen_0.1.19.0.zip",
+        "checksum": "fc48d882d3ac11888e9444add961f065",
+        "timestamp": "2026-12-06T21:07:41Z"
+      },
+      {
         "version": "0.1.18.0",
         "changelog": "A damaged stretch in a file now goes to the regular player at once instead of freezing, and an AAC track the browser refuses to copy is reopened decoded instead of being transcoded by the server.",
         "targetAbi": "10.10.0.0",

@@ -123,4 +123,15 @@ describe("deriveDurations", () => {
     // A single long gap should not become everyone's duration.
     expect(deriveDurations([0, 1000, 2000, 9000], 1000)).toEqual([1000, 1000, 7000, 1000]);
   });
+
+  // Revue externe du 30/11/2026 : quand la moitié des images partagent un instant, l'écart médian
+  // vaut 0 et toutes sortaient avec une durée nulle.
+  it("never gives a picture a zero duration, even when every picture shares one instant", () => {
+    expect(deriveDurations([0, 0, 0], 1000)).toEqual([1000, 1000, 1000]);
+    expect(deriveDurations([0, 0, 0, 1000], 1000).every((d) => d > 0)).toBe(true);
+  });
+
+  it("keeps isolated duplicates as they were: the last copy holds the gap to the next picture", () => {
+    expect(deriveDurations([0, 1000, 1000, 2000], 999)).toEqual([1000, 1000, 1000, 1000]);
+  });
 });

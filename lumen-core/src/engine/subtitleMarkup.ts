@@ -101,9 +101,11 @@ export const TEXT_SUBTITLE_CODECS = new Set(["S_TEXT/UTF8", "S_TEXT/ASCII", "S_T
  *
  * Un bloc SRT est la réplique elle-même, balises comprises : `<i>`, `<b>`, `<font color="…">`.
  * Elles sont retirées, sans quoi le lecteur, qui dessine ses lignes dans un paragraphe, les
- * afficherait — ce que faisaient les quatre pistes SubRip internes d'un film. Un bloc ASS est la
- * fin d'une ligne Dialogue — neuf champs séparés par des virgules avant le texte —, avec des
- * balises en ligne comme {\i1}. Elles partent aussi : la mise en page est hors de portée, mais
+ * afficherait — ce que faisaient les quatre pistes SubRip internes d'un film. Un bloc ASS de
+ * Matroska porte huit champs avant le texte (ReadOrder, Layer, Style, Name, MarginL, MarginR,
+ * MarginV, Effect — la ligne Dialogue d'un fichier .ass en a neuf, mais Matroska en retire les
+ * temps et ajoute ReadOrder), d'où le texte pris après la huitième virgule, avec des balises en
+ * ligne comme {\i1}. Elles partent aussi : la mise en page est hors de portée, mais
  * jeter la piste pour son style laisserait 218 fichiers de cette bibliothèque sans sous-titres
  * alors que le texte est là.
  *

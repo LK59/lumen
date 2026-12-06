@@ -176,8 +176,9 @@ export function nalLengthSize(codecId: string, codecPrivate: Uint8Array | null):
  *
  * Matroska marks a block as a keyframe when it carries no reference to another block, and an
  * encoder is free to emit an intra picture that satisfies that while the pictures decoded after
- * it still reference frames from before. One real file marks four such pictures every two
- * minutes — 19% of what it calls its keyframes — and they are not random access points at all.
+ * it still reference frames from before. One real file marks four such pictures in two
+ * minutes — 19% of what it calls its keyframes there; 14 of 193 over the whole file — and
+ * they are not random access points at all.
  *
  * Starting there produces a decode that cannot complete. ffmpeg says "Could not find ref with
  * POC -35" and carries on without those frames; Safari answers "media failed to decode" and

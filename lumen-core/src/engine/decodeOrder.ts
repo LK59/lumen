@@ -118,7 +118,12 @@ export function deriveDurations(presentationTimes: number[], fallbackDuration: n
   const gaps: number[] = [];
   for (let i = 0; i < sorted.length - 1; i++) gaps.push(sorted[i + 1] - sorted[i]);
 
-  const typical = gaps.length > 0 ? median(gaps) : fallbackDuration;
+  // Never zero: when at least half the pictures share an instant, the median gap is 0, and every
+  // picture of a group like [0, 0, 0] left with a duration of 0 (revue externe du 30/11/2026 — the
+  // claim answered that day, « never zero », held only for isolated duplicates, where the last copy
+  // keeps the gap to the next picture). A real group's median gap is one frame, so nothing else moves.
+  const medianGap = gaps.length > 0 ? median(gaps) : fallbackDuration;
+  const typical = medianGap > 0 ? medianGap : fallbackDuration;
   const byPresentation = new Map<number, number>();
   for (let i = 0; i < sorted.length; i++) {
     byPresentation.set(sorted[i], i < sorted.length - 1 ? sorted[i + 1] - sorted[i] : typical);

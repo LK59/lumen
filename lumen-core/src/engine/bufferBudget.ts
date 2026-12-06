@@ -11,10 +11,10 @@ export { geckoVersion, isChromiumEngine };
  *
  * Le lecteur visait trente secondes d'avance quel que soit le débit, et ne retirait rien derrière
  * la tête tant que le navigateur ne refusait pas un envoi. Sur un iPad, c'est trop pour la 4K :
- * WebKit plafonne chaque SourceBuffer à **105 Mo** sur iOS et iPadOS, 304 Mo sur macOS
+ * WebKit plafonne chaque SourceBuffer à **105 Mio** sur iOS et iPadOS, 304 Mio sur macOS
  * (`SettingsBaseCocoa.mm`, `defaultMaximumSourceBufferSize`, lu le 25/09/2026), et un tampon sans
  * image n'en reçoit que 5 % (`SourceBuffer::maximumBufferSize`). Une série S04, 27 Mb/s d'image :
- * 105 Mo en tiennent 31 s, derrière et devant réunis. L'iPad lisait donc en permanence contre le
+ * 105 Mio en tiennent 31 s, derrière et devant réunis. L'iPad lisait donc en permanence contre le
  * plafond — son avance plafonnait à 20-22 s —, chaque envoi forçait WebKit à évincer lui-même au
  * milieu de l'ajout, et c'est dans ce régime que du média déjà chargé a disparu sous un saut de
  * +10 s (24/09/2026). L'éviction de WebKit retire d'abord derrière la tête, puis, si ça ne suffit
@@ -26,7 +26,7 @@ export { geckoVersion, isChromiumEngine };
  * un dialogue.
  *
  * Chaque moteur a ses chiffres, lus dans ses sources et non dans une page qui les résume — la
- * valeur de 304 Mo « pour Safari » qu'on trouve partout est celle des WebKit hors Apple. Un moteur
+ * valeur de 304 Mio « pour Safari » qu'on trouve partout est celle des WebKit hors Apple. Un moteur
  * qu'on ne reconnaît pas garde le comportement d'avant : trente secondes, et son éviction à lui.
  */
 

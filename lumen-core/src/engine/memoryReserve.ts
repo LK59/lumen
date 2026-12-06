@@ -10,7 +10,7 @@ import { coverageFrom } from "../support/coverage";
  * La réserve d'avance en mémoire : pendant une lecture, prendre de l'avance quand le lien le permet,
  * au-delà de ce que le tampon du navigateur garde (28/09/2026).
  *
- * Le tampon du navigateur est plafonné — 105 Mo sur iPhone, ~31 s d'un 4K (`bufferBudget.ts`). Cette
+ * Le tampon du navigateur est plafonné — 105 Mio sur iPhone, ~31 s d'un 4K (`bufferBudget.ts`). Cette
  * réserve télécharge plus loin, plus vite que le film, et garde ce qu'elle prend dans la mémoire de
  * la source (`HttpByteSource.offerReserve`), où le lecteur le trouve avant le réseau. Un creux de
  * débit se joue alors sur cette avance.

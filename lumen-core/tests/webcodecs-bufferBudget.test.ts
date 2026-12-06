@@ -18,14 +18,14 @@ const IPAD = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.
 const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
 
 describe("le plafond d'un SourceBuffer", () => {
-  // Les chiffres de WebKit (SettingsBaseCocoa.mm), relus le 25/09/2026 : 105 Mo sur iOS et iPadOS,
-  // 304 Mo sur macOS — et non 304 Mo partout, qui est la valeur des WebKit hors Apple.
-  it("vaut 105 Mo sur iPhone, et sur un iPad même quand il se dit Mac", () => {
+  // Les chiffres de WebKit (SettingsBaseCocoa.mm), relus le 25/09/2026 : 105 Mio sur iOS et iPadOS,
+  // 304 Mio sur macOS — et non 304 Mio partout, qui est la valeur des WebKit hors Apple.
+  it("vaut 105 Mio sur iPhone, et sur un iPad même quand il se dit Mac", () => {
     expect(sourceBufferQuota(IPHONE)?.video).toBe(WEBKIT_MOBILE_SOURCE_BUFFER_BYTES);
     expect(sourceBufferQuota(IPAD, { maxTouchPoints: 5 })?.video).toBe(WEBKIT_MOBILE_SOURCE_BUFFER_BYTES);
   });
 
-  it("vaut 304 Mo sur un vrai Mac", () => {
+  it("vaut 304 Mio sur un vrai Mac", () => {
     expect(sourceBufferQuota(IPAD, { maxTouchPoints: 0 })?.video).toBe(WEBKIT_MAC_SOURCE_BUFFER_BYTES);
   });
 

@@ -32,7 +32,8 @@ export class BufferPlanner {
 
   /**
    * Le budget en octets de ce navigateur pour ce fichier, en secondes — le plus serré des deux
-   * tampons. Null tant que le débit n'est pas mesuré, et partout ailleurs que sur WebKit.
+   * tampons. Null tant que le débit n'est pas mesuré, et pour un moteur dont on ne connaît pas le
+   * plafond — ni WebKit, ni Chromium, ni Gecko (`sourceBufferQuota`).
    */
   get budget(): BufferBudget | null {
     if (!this.quota) return null;

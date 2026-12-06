@@ -20,6 +20,13 @@ export interface ByteSource {
   /**
    * Reads exactly [offset, offset+length), clamped at EOF. `who` : qui lit (« lecteur » par défaut, « son » pour
    * le décodeur d'une piste ré-encodée — voir `readingAs`), compté par `HttpByteSource` depuis le dernier saut.
+   *
+   * Les octets rendus ne doivent jamais être modifiés, ni par l'appelant ni par la source ensuite : une lecture
+   * dans un seul morceau rend une vue sur lui, sans copie, et les échantillons d'un `SimpleBlock` gardent cette vue
+   * jusqu'à leur envoi (sampleReader.ts). Chaque morceau est un tableau neuf, jamais réécrit — l'éviction ne fait
+   * que lâcher la référence. Une source qui réutiliserait un tampon (déchiffrement en place, tampon recyclé)
+   * corromprait des échantillons déjà en file : elle devra copier, pas le lecteur (audit externe du 04/12/2026 —
+   * copier chaque bloc recopierait tout le débit pour un risque qui n'existe pas).
    */
   read(offset: number, length: number, who?: string): Promise<Uint8Array>;
   /**

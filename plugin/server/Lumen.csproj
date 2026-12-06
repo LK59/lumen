@@ -5,9 +5,9 @@
     <RootNamespace>Lumen.Jellyfin</RootNamespace>
     <AssemblyName>Lumen</AssemblyName>
     <!-- Quatre nombres : Jellyfin compare les versions de plugin ainsi, et nomme le dossier d'après elles. -->
-    <Version>0.1.18.0</Version>
+    <Version>0.1.19.0</Version>
     <!-- Ce que cette version change, en une ligne : repris dans le manifeste du dépôt de plugins. -->
-    <PackageReleaseNotes>A damaged stretch in a file now goes to the regular player at once instead of freezing, and an AAC track the browser refuses to copy is reopened decoded instead of being transcoded by the server.</PackageReleaseNotes>
+    <PackageReleaseNotes>A damaged Matroska file can no longer make the player fetch and hold a huge header in memory, and an index point that lies outside the file no longer ends the film at a seek.</PackageReleaseNotes>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

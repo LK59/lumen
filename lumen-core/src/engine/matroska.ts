@@ -133,8 +133,31 @@ function trackTypeOf(raw: number): MatroskaTrack["type"] {
   return "other";
 }
 
+/**
+ * The largest metadata payload read whole. Every caller reads a header field — an integer, a
+ * string, a `CodecPrivate`, a tag — measured in bytes or kilobytes; the size comes from the file
+ * itself, though, and a damaged one could announce gigabytes, which would be fetched and held in
+ * memory before anything noticed — enough for iOS to kill the page (revue externe du 30/11/2026).
+ * Above the cap the element reads as empty, like an unknown size: the field keeps its default.
+ */
+const MAX_METADATA_PAYLOAD = 16 * 1024 * 1024;
+
+/**
+ * Tracks, Cues and Tags are read in one request and parsed from memory (`SlicedSource`) — but how
+ * much that is comes from the file, bounded only by the segment, i.e. the file's own size: a
+ * damaged size could make one read fetch and hold gigabytes (revue externe du 30/11/2026). The
+ * largest of each over this library's 10 724 Matroska files, measured that day: Cues 0.99 MiB,
+ * Tracks 0.08 MiB, Tags 0.01 MiB. Above the cap the element is parsed field by field from the
+ * source itself, as it was before `SlicedSource`: the same result, only slower.
+ */
+const MAX_HELD_WHOLE = 64 * 1024 * 1024;
+
+async function heldWhole(source: ByteSource, start: number, end: number): Promise<ByteSource> {
+  return end - start > MAX_HELD_WHOLE ? source : SlicedSource.of(source, start, end);
+}
+
 async function payload(source: ByteSource, element: { offset: number; size: number | null }): Promise<Uint8Array> {
-  if (element.size === null) return new Uint8Array(0);
+  if (element.size === null || element.size > MAX_METADATA_PAYLOAD) return new Uint8Array(0);
   return source.read(element.offset, element.size);
 }
 
@@ -520,7 +543,7 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
       case ID.Tracks: {
         // Held whole rather than read field by field — see SlicedSource.
         const end = el.offset + (el.size ?? 0);
-        const buffered = await SlicedSource.of(source, el.offset, end);
+        const buffered = await heldWhole(source, el.offset, end);
         await forEachChild(buffered, el.offset, end, async (entry) => {
           if (entry.id !== ID.TrackEntry) return "continue";
           const track = await parseTrackEntry(buffered, entry.offset, entry.offset + (entry.size ?? 0));
@@ -532,13 +555,13 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
 
       case ID.Cues: {
         const end = el.offset + (el.size ?? 0);
-        await parseCues(await SlicedSource.of(source, el.offset, end), el.offset, end, segmentDataStart, file);
+        await parseCues(await heldWhole(source, el.offset, end), el.offset, end, segmentDataStart, file);
         return "continue";
       }
 
       case ID.Tags: {
         const end = el.offset + (el.size ?? 0);
-        taggedDuration = await tagsDuration(await SlicedSource.of(source, el.offset, end), el.offset, end);
+        taggedDuration = await tagsDuration(await heldWhole(source, el.offset, end), el.offset, end);
         return "continue";
       }
 
@@ -566,7 +589,7 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
         const tags = await readElementAt(source, tagsOffset);
         if (tags && tags.id === ID.Tags && tags.size !== null) {
           const end = tags.offset + tags.size;
-          taggedDuration = await tagsDuration(await SlicedSource.of(source, tags.offset, end), tags.offset, end);
+          taggedDuration = await tagsDuration(await heldWhole(source, tags.offset, end), tags.offset, end);
         }
       }
     }
@@ -582,7 +605,7 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
       const cues = await readElementAt(source, cuesOffset);
       if (cues && cues.id === ID.Cues && cues.size !== null) {
         const end = cues.offset + cues.size;
-        await parseCues(await SlicedSource.of(source, cues.offset, end), cues.offset, end, segmentDataStart, file);
+        await parseCues(await heldWhole(source, cues.offset, end), cues.offset, end, segmentDataStart, file);
       }
     }
   }
@@ -594,7 +617,7 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
       const tracks = await readElementAt(source, tracksOffset);
       if (tracks && tracks.id === ID.Tracks && tracks.size !== null) {
         const end = tracks.offset + tracks.size;
-        const buffered = await SlicedSource.of(source, tracks.offset, end);
+        const buffered = await heldWhole(source, tracks.offset, end);
         await forEachChild(buffered, tracks.offset, end, async (entry) => {
           if (entry.id !== ID.TrackEntry) return "continue";
           const track = await parseTrackEntry(buffered, entry.offset, entry.offset + (entry.size ?? 0));
@@ -606,6 +629,13 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
   }
 
   if (file.tracks.length === 0) throw new Error("Aucune piste lisible dans ce fichier.");
+  // Un point d'index qui désigne un octet au-delà du segment ne désigne rien : un saut à son
+  // instant ouvrait la lecture hors du fichier, que le lecteur d'échantillons prend pour une fin
+  // normale — le film s'arrêtait là sans zone illisible ni message (audit externe du 04/12/2026 ;
+  // une position au-delà de 2^53 n'en est qu'un cas, une position exacte mais trop grande fait de
+  // même). Écarté avant le recalage, qui sonde un point du milieu de l'index. Aucun des 11 367
+  // fichiers Matroska de cette bibliothèque n'en a.
+  file.cues = file.cues.filter((cue) => cue.clusterOffset < file.segmentEnd);
   file.cues.sort((a, b) => a.timeUs - b.timeUs);
   await realignCues(source, file);
   return file;
@@ -748,8 +778,12 @@ function unlace(data: Uint8Array, flags: number): Uint8Array[] {
   const sizes: number[] = [];
 
   if (lacing === 2) {
-    // Fixed: every frame is the same size.
-    const size = Math.floor((data.length - at) / frameCount);
+    // Fixed: every frame is the same size, so the payload divides exactly. A remainder means the
+    // block is damaged: dividing anyway silently dropped its last bytes and misplaced every frame
+    // boundary after the first (revue externe du 30/11/2026) — handed back whole instead, like
+    // every other unreadable lacing below.
+    if ((data.length - at) % frameCount !== 0) return [data];
+    const size = (data.length - at) / frameCount;
     for (let i = 0; i < frameCount; i++) sizes.push(size);
   } else if (lacing === 1) {
     // Xiph: sizes as chains of 255s, all but the last frame.
@@ -771,7 +805,12 @@ function unlace(data: Uint8Array, flags: number): Uint8Array[] {
       const delta = readVarInt(data, at);
       if (!delta) return [data];
       at += delta.width;
-      sizes.push(sizes[sizes.length - 1] + delta.value);
+      const size = sizes[sizes.length - 1] + delta.value;
+      // A run of negative deltas can only come from damage. Unchecked, a negative size moved the
+      // cursor *backwards* below, and every following frame was read from the wrong bytes (revue
+      // externe du 30/11/2026).
+      if (size < 0) return [data];
+      sizes.push(size);
     }
   }
 

@@ -1545,7 +1545,7 @@ export class MseSource {
     };
     if (kept) {
       // L'avance gardée ne dépasse pas celle d'un saut ordinaire : elle courait depuis la tête
-      // d'avant, plus loin, et le budget en octets de WebKit (105 Mo par tampon sur iPhone) ne
+      // d'avant, plus loin, et le budget en octets de WebKit (105 Mio par tampon sur iPhone) ne
       // tiendrait pas l'écart en plus — WebKit retirerait alors lui-même, devant la tête aussi.
       if (kept.end > kept.keepUntil) {
         await Promise.all([this.videoOps, this.audioOps].map((queue) => (queue ? this.clearFrom(queue, kept.keepUntil) : null)));

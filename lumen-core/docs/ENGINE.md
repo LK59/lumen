@@ -504,7 +504,16 @@ nearly all of them, costs no extra byte.
 Range reads in **1 MiB chunks** (`CHUNK_SIZE`), cached (`MAX_CACHED_CHUNKS`: 64 chunks, about
 64 MiB). Elements known to be small (Tracks, Cues, Tags) are read in one request and addressed in
 memory by absolute offset (`SlicedSource`), because parsing a container field by field otherwise
-means one read per field: 129 000 of them for a film with 15 000 index points.
+means one read per field: 129 000 of them for a film with 15 000 index points. How much that one
+request holds comes from the file, so it is capped (`MAX_HELD_WHOLE`, 64 MiB, in `matroska.ts`):
+above it the element is parsed field by field from the source, the same result only slower. The
+largest of each measured over a library of 10 724 Matroska files: Cues 0.99 MiB, Tracks 0.08 MiB,
+Tags 0.01 MiB.
+
+**The bytes `read()` returns are never modified**, by the caller or by the source afterwards: a
+read that falls inside one chunk returns a view on it, without a copy, and the samples of a
+`SimpleBlock` keep that view until they are sent. A source that reused a buffer (decryption in
+place, a recycled buffer) would corrupt samples already queued: it must copy, not the reader.
 
 Everything above the `ByteSource` interface is testable without a network: the demuxers only see
 `size` and `read()`, and their tests feed them a `MemoryByteSource`. The network-specific methods
@@ -705,6 +714,21 @@ offset is constant, so it is measured once: only when the earliest index point d
 first cluster, and only kept if a point in the middle of the index then lands on a real cluster.
 A healthy file reads nothing more.
 
+**Sizes come from the file, so they are bounded before they are believed.** A damaged header could
+otherwise make one read fetch and hold gigabytes, enough for iOS to kill the page:
+
+- an element size past 2^53 is refused as unreadable (`readVarSize`): a JavaScript number no longer
+  holds every integer there, and no real file comes near (a 40 GB segment is 2^35);
+- a header field larger than 16 MiB (`MAX_METADATA_PAYLOAD`) reads as empty, like an unknown size,
+  and keeps its default. A 64 MiB `CodecPrivate` used to be fetched in a single read;
+- an index point whose position lies beyond the segment is dropped before the realignment. A seek
+  to its instant opened the read outside the file, which the sample reader takes for a normal end:
+  the film stopped at the seek with no unreadable stretch and no message. The seek now restarts
+  from the point just before;
+- a laced block that does not add up is handed back whole (`unlace`): a fixed lacing whose payload
+  does not divide evenly used to drop its last bytes and misplace every frame boundary, and an EBML
+  lacing whose deltas reached a negative size moved the cursor backwards.
+
 **A header with no duration takes it from the track tags** (`DURATION`, the mkvmerge and ffmpeg
 convention; the longest one, as ffmpeg does). They are read only in that case, since they often
 sit at the end of the file. Without a duration, the progress bar followed what was loaded and no
@@ -834,7 +858,8 @@ invisible at a constant frame rate:
 - Video durations are derived from presentation times (`deriveDurations`: Matroska rarely stores
   one for video blocks), as the distance to the next picture shown, not the next decoded; the last
   picture of a group takes the group's median gap rather than zero, which some players render as a
-  dropped frame.
+  dropped frame. When at least half the pictures share one instant that median is itself zero, so
+  the fallback duration is used instead: no picture leaves with a zero duration.
 
 ### `mp4Muxer`: writing the container
 
@@ -922,7 +947,8 @@ starts after the picture) is described in [Audio](#audio).
 
 Matroska marks a block as a keyframe when it references no other block. An encoder can emit an
 intra frame that satisfies this while **frames decoded after it reference frames from before**. On
-a real file, 14 of 193 announced keyframes are `TRAIL_R` rather than access points. Starting there
+a real file, 14 of 193 announced keyframes are `TRAIL_R` rather than access points (4 of 21, or 19 %,
+in the two minutes around the failure that revealed it). Starting there
 produces a decode that cannot complete: ffmpeg reports `Could not find ref with POC -35` and
 continues without those frames; Safari answers `media failed to decode` and closes the
 MediaSource. Measured on the device: a segment opening at 1944.240 s killed it every time, and one
