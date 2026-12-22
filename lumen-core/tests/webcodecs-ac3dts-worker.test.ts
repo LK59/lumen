@@ -5,7 +5,7 @@ import { NodeWebWorker } from "./helpers/nodeWebWorker";
 import type { DecodedBatch } from "@lumen/engine/truehd/truehdCore";
 
 /**
- * Les décodeurs AC-3, E-AC3 et DTS de FFmpeg 7.1.5 (tools/ac3dts-wasm, essai demux-son du 19/11/2026)
+ * Les décodeurs AC-3, E-AC3 et DTS de FFmpeg 7.1.6 (tools/ac3dts-wasm, essai demux-son du 19/11/2026)
  * dans le worker du TrueHD, contre le fil principal — même fichier de worker, autre module. Les flux
  * réels sont comparés par demux-son-decodeurs.spec.ts (identiques à l'échantillon à mediabunny).
  */
@@ -53,7 +53,7 @@ afterEach(() => {
   (globalThis as { Worker?: unknown }).Worker = realWorker;
 });
 
-describe("AC-3, E-AC3 et DTS de FFmpeg 7.1.5 dans le worker", () => {
+describe("AC-3, E-AC3 et DTS de FFmpeg 7.1.6 dans le worker", () => {
   it.each(Object.keys(FIXTURES) as (keyof typeof FIXTURES)[])("rend au bit près ce que rend le fil principal (%s)", async (name) => {
     const { which, sync } = FIXTURES[name];
     const units = frames(new Uint8Array(readFileSync(`tests/fixtures/ac3dts/stereo.${name}`)), sync);

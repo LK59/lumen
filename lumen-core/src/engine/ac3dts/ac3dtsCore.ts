@@ -1,4 +1,4 @@
-// Les décodeurs AC-3, E-AC3 et DTS de FFmpeg 7.1.5 (tools/ac3dts-wasm) sur le fil où on les appelle :
+// Les décodeurs AC-3, E-AC3 et DTS de FFmpeg 7.1.6 (tools/ac3dts-wasm) sur le fil où on les appelle :
 // le fil principal quand le worker n'a pas pu naître (truehd/truehdDecoder.ts), et Node — tests et
 // bancs. Le décodage d'un lot est celui du TrueHD (`decodeBlocks`, truehdWorker.mjs) : le module
 // expose les mêmes fonctions, seul le codec choisi à l'ouverture change (0 AC-3, 1 E-AC3, 2 DTS).

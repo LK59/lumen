@@ -48,19 +48,22 @@ A classic script (`lumen-jellyfin.js`), executed before the web client's own scr
    plugin is constructed. So the Lumen player is born empty, and grafts itself onto `htmlvideoplayer` the first
    time it is asked what it can play (its prototype is replaced and the constructor is replayed on the object).
    It has priority -1, and its `canPlayItem` only accepts video files of the library.
-3. **It decides in `getDeviceProfile`.** It asks the engine, on the file itself (`probePlaybackPath`, then
-   `discard`). If the engine accepts, the profile announces direct play of everything and the server answers with
+3. **It decides in `getDeviceProfile`.** It asks the engine, on the file itself (`probePlaybackPath`). The
+   check is kept open and becomes the playback when the web client then opens the same file at the same position
+   and on the same audio track; otherwise it is discarded. If the engine accepts, the profile announces direct play of everything and the server answers with
    the raw file. If it declines, the profile is the web client's own and everything happens as without Lumen.
    The verdict is kept for ten minutes.
 4. **It replaces the source in `setCurrentSrc`.** The original method is called on an element with two gestures
    diverted: setting `src` does nothing, and `play()` opens Lumen on the real element. Everything else
    (interface, subtitles, volume, fullscreen, reporting) is the web client's code.
-5. **Seeks** go through `playback.seek`. **Audio track:** `canSetAudioStreamIndex()` returns false while Lumen is
-   playing, so the web client renegotiates and calls `setCurrentSrc` again, which reopens on the wanted track.
-   This is the rebuild the engine requires anyway.
-6. **It hands over.** A file declined at the check needs nothing: the regular player plays it. A failure when
-   opening, or an engine that gives up during playback, is a playback error for the web client, which
-   renegotiates a transcode and resumes at the same position.
+5. **Seeks** go through `playback.seek`, except to a position already loaded, where the bridge moves the element
+   itself. **Audio track:** when the engine can carry every audio track of the file, `canSetAudioStreamIndex()`
+   returns true and `setAudioStreamIndex` reopens the file on the wanted track, without asking the server. This is
+   the rebuild the engine requires anyway. Otherwise it returns false and the web client renegotiates.
+6. **It hands over.** A file declined at the check needs nothing: the regular player plays it. When the
+   engine gives up during playback, the bridge first reopens the file at the same position, at most three times
+   in three minutes. Past that, or at once when opening fails or the file has an unreadable stretch, it is a
+   playback error for the web client, which renegotiates a transcode and resumes at the same position.
 
 It also measures every playback it is chosen for, whether Lumen or the regular player does the playing, and
 sends the result to the plugin when its playback log is on.
@@ -78,7 +81,7 @@ sends the result to the plugin when its playback log is on.
 - **A server that refuses the file is not a missing network.** The engine cannot tell the two apart and waits
   for the network to come back. The bridge is told of each refusal (`rangeRefused`) and hands over to the web
   client at the fourth refusal in a row, since the web client can transcode. A real outage keeps the engine's
-  patience (48 seconds), after which it is reported as a playback error.
+  patience (48 seconds), after which the bridge reopens the file once the network is back.
 - **The audio track Jellyfin designates** is found by its rank among the file's audio streams. Jellyfin's stream
   indexes and the container's track numbers do not match.
 - **The token** is sent as a header (`Authorization: MediaBrowser Token="..."`) on every request, and never put
@@ -86,12 +89,8 @@ sends the result to the plugin when its playback log is on.
 
 ## What the server plugin does
 
-No media processing. It serves the player's files under `/Lumen/web/`, completes two responses of the web client
-as they pass (a script tag at the top of the page, the player's name in `config.json`), answers `/Lumen/Settings`
-for the user who asks, and keeps the playback log.
-
-The two responses are produced by the rest of the server as usual and completed on the way out. They are not
-re-read from disk, so whatever other plugins did to the same page is preserved. No file is modified.
+No media processing: it delivers the script and announces it to the web client. See
+[`plugin/README.md`](../plugin/README.md#what-the-server-plugin-does).
 
 ## Jellyfin versions
 

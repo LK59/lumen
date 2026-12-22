@@ -102,7 +102,7 @@ export class AacCore {
   }
 }
 
-/** Télécharge le module (913 Ko, 386 compressés) sans l'instancier — pour un préchauffage. */
+/** Télécharge le module (915 Ko, 386 compressés) sans l'instancier — pour un préchauffage. */
 export async function warmAacWasm(): Promise<void> {
   await import("./aac-wasm.mjs");
 }

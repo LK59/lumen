@@ -1,7 +1,7 @@
 // Une piste son décodée par nos paquets (audioDemux.ts) et le décodeur de son codec (DECISIONS.md §197).
 //
 // `samples(fromSeconds)` → plans Float32 et instant, la forme que le transcodeur attend. Les décodeurs :
-// - AC-3, E-AC3 et DTS : FFmpeg 7.1.5 compilé ici (tools/ac3dts-wasm), dans le worker du TrueHD ;
+// - AC-3, E-AC3 et DTS : FFmpeg 7.1.6 compilé ici (tools/ac3dts-wasm), dans le worker du TrueHD ;
 // - FLAC : libFLAC (@wasm-audio-decoders/flac) ;
 // - PCM : une conversion d'octets ;
 // - Opus, AAC et MP3 : l'AudioDecoder du navigateur.
@@ -28,7 +28,7 @@ import { streamInfoHeader } from "./flacHeader";
 const BATCH_S = 0.25;
 
 /**
- * NOTRE décodeur AC-3/E-AC3/DTS (FFmpeg 7.1.5, tools/ac3dts-wasm) dans le worker du TrueHD — ou sur
+ * NOTRE décodeur AC-3/E-AC3/DTS (FFmpeg 7.1.6, tools/ac3dts-wasm) dans le worker du TrueHD — ou sur
  * le fil principal, un lot à la fois, quand le worker n'a pas pu naître (truehdDecoder.ts).
  *
  * Les paquets partent par lots d'un quart de seconde : un message par trame AC-3 (32 ms), c'était
@@ -39,7 +39,7 @@ function ownWasmOpener(name: string) {
   const which = name === "ac3" ? 0 : name === "eac3" ? 1 : 2;
   return async (onFrame: (f: RawFrame) => void, onError: (e: unknown) => void): Promise<PacketDecoder> => {
     const decoder = await openAc3DtsDecoder(which);
-    noteLumenFacts({ decoder: `ffmpeg-7.1.5-${name}`, thread: decoder.thread, ...(decoder.workerRefusal !== undefined ? { workerRefusal: decoder.workerRefusal } : {}) });
+    noteLumenFacts({ decoder: `ffmpeg-7.1.6-${name}`, thread: decoder.thread, ...(decoder.workerRefusal !== undefined ? { workerRefusal: decoder.workerRefusal } : {}) });
     let batch: DemuxedAudioPacket[] = [];
     let closed = false;
     const send = async () => {
@@ -267,7 +267,7 @@ export interface OwnAudioTrack {
   samples(fromSeconds: number): AsyncGenerator<DecodedFrame>;
   /** Le coût du lecteur, cumulé sur toutes les lectures de la piste. */
   stats: AudioDemuxStats;
-  /** Qui décode : « ffmpeg-7.1.5-eac3 », « flac », « navigateur »… — pour le journal. */
+  /** Qui décode : « ffmpeg-7.1.6-eac3 », « flac », « navigateur »… — pour le journal. */
   decoder: string;
 }
 
@@ -293,7 +293,7 @@ export async function openOwnAudioTrack(source: ByteSource, file: MatroskaFile, 
   let decoderName: string;
   if (names.name === "ac3" || names.name === "eac3" || names.name === "dts") {
     opener = ownWasmOpener(names.name);
-    decoderName = `ffmpeg-7.1.5-${names.name}`;
+    decoderName = `ffmpeg-7.1.6-${names.name}`;
   } else if (names.name === "pcm") {
     opener = pcmOpener(track.codecId, track.audio?.bitDepth ?? 16, numberOfChannels, sampleRate);
     decoderName = "pcm";

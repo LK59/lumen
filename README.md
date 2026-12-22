@@ -88,9 +88,9 @@ On the viewer's device it stays light:
 - **The CPU work is the audio, and only when needed.** Copying samples costs next to nothing. When an audio
   track has to be transcoded, the FFmpeg decoders run in a worker, off the page's main thread, and the encoding
   is done by the browser's own encoder.
-- **The download is small.** The browser loads about 450 KB of script before the first playback. The audio
-  decoders are separate files of 0.5 to 1 MB each, fetched only when a file needs them. The whole plugin archive
-  is 1.3 MB.
+- **The download is small.** The browser loads about 490 KB of script before the first playback. The audio
+  decoders are separate files of 0.5 to 1 MB each. The TrueHD and AC-3/DTS ones are downloaded ahead, while the
+  page is idle (not in data-saver mode), the AAC one only when a file needs it. The whole plugin archive is 1.3 MB.
 
 ## How it works
 
@@ -253,6 +253,6 @@ tested by the maintainer, on real devices and a real library.
 
 Lumen is released under AGPL-3.0, like [Laterna](https://github.com/LK59/laterna), which it comes from.
 
-The plugin archive includes audio decoders built from FFmpeg 7.1.5 (LGPL) compiled to WebAssembly, and libFLAC
+The plugin archive includes audio decoders built from FFmpeg 7.1.6 (LGPL) compiled to WebAssembly, and libFLAC
 (BSD) through `@wasm-audio-decoders/flac` (MIT). The scripts that build the FFmpeg decoders are in the Laterna
-repository, under `tools/truehd-wasm`, `tools/ac3dts-wasm` and `tools/aac-wasm`.
+repository, under `tools/truehd-wasm`, `tools/ac3dts-wasm` and `tools/aac-wasm` (at commit `dea9b35f` for this FFmpeg version).

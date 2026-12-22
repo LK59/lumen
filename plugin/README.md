@@ -69,7 +69,8 @@ with "Play with Lumen" unchecked. In the same folder: `reglages.mjs` (the settin
 (when a subtitle cue appears on screen), `repli.mjs` (handover when the server refuses the file, or under a
 strict Content Security Policy), `panneau.mjs` (the Playback Info panel), `saut-charge.mjs` (a seek inside what
 is already loaded), `ouverture.mjs` (an opening from the start or resumed, step by step), `cas-limites.mjs` (resume, seeks in a row, track change while paused, end of file, a source
-lost during playback or pause, a TV's user agent).
+lost during playback or pause, a TV's user agent), `zone-illisible.mjs` (a damaged stretch in the file),
+`aac-refuse.mjs` (an AAC track the browser refuses to take as it is).
 
 `tools/test-jellyfin.sh` takes `JF_IMAGE` (the Jellyfin image) and `JF_DATA` (one data folder per version
 tried), and `setup` prepares a fresh server: this is how each Jellyfin version is checked before a release.

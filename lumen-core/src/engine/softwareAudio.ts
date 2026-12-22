@@ -4,7 +4,7 @@
 // AC3 and E-AC3 above all — and on a device whose OS doesn't provide them either (an iPhone, as
 // it turns out) that means a silent film. Every track here is read by the player's own container
 // reader (audioDemux.ts — the one that already serves the picture, so nothing is read twice) and
-// decoded by: FFmpeg 7.1.5 compiled here (AC-3, E-AC3, DTS: tools/ac3dts-wasm; TrueHD:
+// decoded by: FFmpeg 7.1.6 compiled here (AC-3, E-AC3, DTS: tools/ac3dts-wasm; TrueHD:
 // tools/truehd-wasm), libFLAC, the AAC decoder of FFmpeg for a PCE (aac/), a plain conversion for
 // PCM, and the browser's own AudioDecoder for Opus, AAC and MP3.
 //

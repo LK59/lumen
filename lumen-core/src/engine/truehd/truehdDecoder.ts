@@ -78,7 +78,7 @@ const IDLE_MS = 10_000;
 
 /**
  * Les modules servis par ce worker : le TrueHD, et depuis l'essai demux-son (19/11/2026) l'AC-3/E-AC3/
- * DTS de FFmpeg 7.1.5 (tools/ac3dts-wasm), qui expose exactement les mêmes fonctions. Un worker par
+ * DTS de FFmpeg 7.1.6 (tools/ac3dts-wasm), qui expose exactement les mêmes fonctions. Un worker par
  * module : chacun charge le sien, et un film qui n'a que de l'AC-3 ne paie pas le TrueHD.
  */
 type Kind = "truehd" | "ac3dts";
@@ -285,7 +285,7 @@ export function openTrueHdDecoder(mlp: boolean): Promise<TrueHdDecoder> {
   return openWasmDecoder("truehd", { mlp });
 }
 
-/** Le décodeur AC-3 (0), E-AC3 (1) ou DTS (2) de FFmpeg 7.1.5 — même worker, même repli (essai demux-son). */
+/** Le décodeur AC-3 (0), E-AC3 (1) ou DTS (2) de FFmpeg 7.1.6 — même worker, même repli (essai demux-son). */
 export function openAc3DtsDecoder(which: Ac3DtsCodec): Promise<TrueHdDecoder> {
   return openWasmDecoder("ac3dts", { which });
 }

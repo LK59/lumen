@@ -6,7 +6,7 @@ import { SoftwareAudioTrack } from "@lumen/engine/softwareAudio";
 import { choosePlaybackPath } from "@lumen/engine/pathSelector";
 
 // Le pendant de mediabunny-worker-failure.test.ts pour la chaîne « lumen » (essai demux-son,
-// 19/11/2026) : nos décodeurs AC-3/E-AC3/DTS (FFmpeg 7.1.5) dans le worker du TrueHD, qui meurt à
+// 19/11/2026) : nos décodeurs AC-3/E-AC3/DTS (FFmpeg 7.1.6) dans le worker du TrueHD, qui meurt à
 // l'ouverture ou en plein film. La promesse est la même : une erreur nommée qui remonte jusqu'au refus
 // du chemin natif — donc au lecteur serveur (`fallToStable`) —, jamais un silence sans fin, jamais
 // prise pour une coupure réseau (« connexion perdue » au lieu de passer la main).
