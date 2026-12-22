@@ -73,6 +73,15 @@ export interface MatroskaTrack {
    */
   dolbyVision?: { type: string; record: Uint8Array };
   audio?: { sampleRate: number; channels: number; bitDepth?: number };
+  /**
+   * Les octets que le multiplexeur a retirés du début de **chaque trame**, parce qu'ils y sont toujours
+   * les mêmes (« header removal », `ContentCompAlgo` 3) ; `parseBlock` les remet. Absent : rien de retiré.
+   *
+   * mkvmerge le faisait d'office jusqu'en 2011. Ignoré, il rendait muettes les deux pistes AC-3 d'un film
+   * (`0b 77`, leur mot de synchronisation, manquait à chaque paquet) et faussait son image (premier octet
+   * des longueurs de NAL). Trouvé le 18/12/2026 : un seul film sur 11 899 fichiers, ses trois pistes.
+   */
+  strippedHeader?: Uint8Array;
 }
 
 export interface CuePoint {
@@ -151,6 +160,44 @@ const MAX_METADATA_PAYLOAD = 16 * 1024 * 1024;
  * source itself, as it was before `SlicedSource`: the same result, only slower.
  */
 const MAX_HELD_WHOLE = 64 * 1024 * 1024;
+
+/**
+ * Ce qu'un en-tête retiré peut faire de plus long. Ceux qui existent ont un à quatre octets ; la taille vient
+ * du fichier, et le préfixe est recopié à chaque trame (un bloc lacé en porte 256) — DECISIONS.md §203.7.
+ */
+const MAX_STRIPPED_HEADER = 16;
+
+/** L'en-tête retiré que déclare un `ContentEncodings`, ou undefined (voir `MatroskaTrack.strippedHeader`). */
+async function readStrippedHeader(source: ByteSource, start: number, end: number): Promise<Uint8Array | undefined> {
+  let encodings = 0;
+  let stripped: Uint8Array | undefined;
+  await forEachChild(source, start, end, async (encoding) => {
+    if (encoding.id !== ID.ContentEncoding) return "continue";
+    encodings += 1;
+    // Les valeurs par défaut de la spécification : le contenu des blocs, compressé, en zlib.
+    let scope = 1;
+    let type = 0;
+    let algo = 0;
+    let settings = new Uint8Array(0);
+    await forEachChild(source, encoding.offset, encoding.offset + (encoding.size ?? 0), async (el) => {
+      if (el.id === ID.ContentEncodingScope) scope = readUint(await payload(source, el));
+      else if (el.id === ID.ContentEncodingType) type = readUint(await payload(source, el));
+      else if (el.id === ID.ContentCompression) {
+        await forEachChild(source, el.offset, el.offset + (el.size ?? 0), async (c) => {
+          if (c.id === ID.ContentCompAlgo) algo = readUint(await payload(source, c));
+          // Recopié hors du cache de blocs, comme `CodecPrivate`.
+          else if (c.id === ID.ContentCompSettings) settings = new Uint8Array(await payload(source, c));
+          return "continue";
+        });
+      }
+      return "continue";
+    });
+    if ((scope & 1) !== 0 && type === 0 && algo === 3 && settings.length > 0 && settings.length <= MAX_STRIPPED_HEADER) stripped = settings;
+    return "continue";
+  });
+  // Plusieurs encodages superposés : remettre l'en-tête seul rendrait d'autres octets faux.
+  return encodings === 1 ? stripped : undefined;
+}
 
 async function heldWhole(source: ByteSource, start: number, end: number): Promise<ByteSource> {
   return end - start > MAX_HELD_WHOLE ? source : SlicedSource.of(source, start, end);
@@ -271,6 +318,11 @@ async function parseTrackEntry(source: ByteSource, start: number, end: number): 
       case ID.DefaultDuration:
         track.defaultDurationNs = readUint(await payload(source, el));
         break;
+      case ID.ContentEncodings: {
+        const stripped = await readStrippedHeader(source, el.offset, el.offset + (el.size ?? 0));
+        if (stripped) track.strippedHeader = stripped;
+        break;
+      }
       case ID.BlockAdditionMapping: {
         // Deux enfants, et il faut les deux : le nom de la boîte et son contenu. Un
         // `BlockAdditionMapping` peut décrire autre chose que du Dolby Vision — on ne retient que
@@ -825,13 +877,28 @@ function unlace(data: Uint8Array, flags: number): Uint8Array[] {
   return frames;
 }
 
+/** Les en-têtes retirés d'un fichier, par piste — null pour presque tous : `parseBlock` ne copie alors rien. */
+export function strippedHeadersOf(file: MatroskaFile): ReadonlyMap<number, Uint8Array> | null {
+  const headers = new Map<number, Uint8Array>();
+  for (const track of file.tracks) if (track.strippedHeader) headers.set(track.number, track.strippedHeader);
+  return headers.size > 0 ? headers : null;
+}
+
+function withHeader(header: Uint8Array, frame: Uint8Array): Uint8Array {
+  const whole = new Uint8Array(header.length + frame.length);
+  whole.set(header);
+  whole.set(frame, header.length);
+  return whole;
+}
+
 /** Decodes one SimpleBlock/Block payload into samples. */
 export function parseBlock(
   data: Uint8Array,
   clusterTimeTicks: number,
   timestampScaleNs: number,
   isSimple: boolean,
-  blockGroupIsKey: boolean
+  blockGroupIsKey: boolean,
+  strippedHeaders: ReadonlyMap<number, Uint8Array> | null = null
 ): MediaSample[] {
   const track = readVarSize(data, 0);
   if (!track || track.value === null) return [];
@@ -851,11 +918,13 @@ export function parseBlock(
   const timestampUs = Math.round((clusterTimeTicks + relative) * usPerTick);
 
   const frames = unlace(data.subarray(at), flags);
+  // Par trame et non par bloc : les trames d'un bloc lacé ont chacune perdu le leur.
+  const header = strippedHeaders?.get(track.value);
   return frames.map((frame) => ({
     trackNumber: track.value as number,
     timestampUs,
     durationUs: null,
     isKey,
-    data: frame,
+    data: header ? withHeader(header, frame) : frame,
   }));
 }

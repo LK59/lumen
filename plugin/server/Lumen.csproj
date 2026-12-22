@@ -5,9 +5,9 @@
     <RootNamespace>Lumen.Jellyfin</RootNamespace>
     <AssemblyName>Lumen</AssemblyName>
     <!-- Quatre nombres : Jellyfin compare les versions de plugin ainsi, et nomme le dossier d'après elles. -->
-    <Version>0.1.20.0</Version>
+    <Version>0.1.21.0</Version>
     <!-- Ce que cette version change, en une ligne : repris dans le manifeste du dépôt de plugins. -->
-    <PackageReleaseNotes>The audio decoders are now built from FFmpeg 7.1.6: on a damaged AAC track, a channel missing from the stream is silent instead of repeating leftover sound.</PackageReleaseNotes>
+    <PackageReleaseNotes>Older Matroska files whose frames had their first bytes removed now play with their sound, and a forged file can no longer make the page download or hold gigabytes, or freeze it with a subtitle.</PackageReleaseNotes>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

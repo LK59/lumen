@@ -555,3 +555,68 @@ describe("un point d'index hors du segment", () => {
     expect(times).toContain(5_000_000);
   });
 });
+
+// mkvmerge retirait d'office, jusqu'en 2011, les octets constants du début de chaque trame. Un film de la
+// bibliothèque en vient : ses deux pistes AC-3 étaient muettes et son image faussée (18/12/2026).
+describe("en-tête retiré des trames (ContentCompression, « header removal »)", () => {
+  const AC3_SYNC = new Uint8Array([0x0b, 0x77]);
+
+  function encoding(options: { algo?: number; settings?: Uint8Array; scope?: number; type?: number } = {}): Uint8Array {
+    return el(0x6240, concat(
+      ...(options.scope === undefined ? [] : [el(0x5032, uint(options.scope))]),
+      ...(options.type === undefined ? [] : [el(0x5033, uint(options.type))]),
+      el(0x5034, concat(
+        ...(options.algo === undefined ? [] : [el(0x4254, uint(options.algo))]),
+        el(0x4255, options.settings ?? AC3_SYNC)
+      ))
+    ));
+  }
+
+  /** Piste 1 sans encodage, piste 2 avec ; un bloc simple de chacune, un bloc lacé et un `BlockGroup` de la 2. */
+  function fileWith(...encodings: Uint8Array[]): Uint8Array {
+    const track = (n: number, extra: Uint8Array) =>
+      el(0xae, concat(el(0xd7, uint(n)), el(0x83, uint(2)), el(0x86, new TextEncoder().encode("A_AC3")), extra));
+    const laced = concat(new Uint8Array([0x82, 0, 32, 0x80 | 0x04, 1]), new Uint8Array([1, 2, 3, 4]));
+    return concat(
+      el(0x1a45dfa3, el(0x4286, uint(1))),
+      el(0x18538067, concat(
+        el(0x1549a966, el(0x2ad7b1, uint(1_000_000, 4))),
+        el(0x1654ae6b, concat(track(1, new Uint8Array(0)), track(2, encodings.length ? el(0x6d80, concat(...encodings)) : new Uint8Array(0)))),
+        el(0x1f43b675, concat(
+          el(0xe7, uint(0)),
+          simpleBlock(1, 0, true, new Uint8Array([7, 8])),
+          simpleBlock(2, 0, true, new Uint8Array([9, 10])),
+          el(0xa3, laced),
+          el(0xa0, el(0xa1, new Uint8Array([0x82, 0, 64, 0, 5, 6])))
+        ))
+      ))
+    );
+  }
+
+  async function framesOf(bytes: Uint8Array): Promise<string[]> {
+    const source = new MemoryByteSource(bytes);
+    const file = await parseMatroska(source);
+    const reader = new SampleReader(source, file, file.firstClusterOffset!);
+    const out: string[] = [];
+    for (let s = await reader.next(); s; s = await reader.next()) out.push(`${s.trackNumber}:${[...s.data].join(",")}`);
+    return out;
+  }
+
+  const UNTOUCHED = ["1:7,8", "2:9,10", "2:1,2", "2:3,4", "2:5,6"];
+
+  it("le remet au début de chaque trame de sa piste, lacée ou en BlockGroup, et d'elle seule", async () => {
+    expect(await framesOf(fileWith(encoding({ algo: 3 })))).toEqual(["1:7,8", "2:11,119,9,10", "2:11,119,1,2", "2:11,119,3,4", "2:11,119,5,6"]);
+  });
+
+  it("ne touche à rien sans encodage, ni pour un encodage qui n'est pas un en-tête retiré des trames", async () => {
+    expect(await framesOf(fileWith())).toEqual(UNTOUCHED);
+    expect(await framesOf(fileWith(encoding({})))).toEqual(UNTOUCHED); // zlib, la valeur par défaut
+    expect(await framesOf(fileWith(encoding({ algo: 3, scope: 2 })))).toEqual(UNTOUCHED); // CodecPrivate seul
+    expect(await framesOf(fileWith(encoding({ algo: 3, type: 1 })))).toEqual(UNTOUCHED); // chiffrement
+    expect(await framesOf(fileWith(encoding({ algo: 3 }), encoding({})))).toEqual(UNTOUCHED); // deux, superposés
+  });
+
+  it("ignore un en-tête démesuré : sa taille vient du fichier", async () => {
+    expect(await framesOf(fileWith(encoding({ algo: 3, settings: new Uint8Array(17) })))).toEqual(UNTOUCHED);
+  });
+});

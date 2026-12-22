@@ -24,16 +24,65 @@
 export function stripSubtitleMarkup(text: string, options: { allBraces?: boolean } = {}): string {
   // La position voulue par le fichier, seule chose gardée des blocs d'override : voir
   // `subtitlePlacement`. Le reste — italique, couleur, karaoké — part.
-  const align = /\\an([1-9])/i.exec(text.match(/\{[^}]*\}/g)?.join("") ?? "")?.[1];
-  const clean = text
-    .replace(/<[^>]*>/g, "")
-    // Les blocs d'override ASS, `{\an8}`, `{\i1}` : ils apparaissaient à l'écran, glissés dans
-    // des pistes SubRip (sous-titres forcés d'une série, 22/09/2026). Seuls ceux qui commencent
-    // par une barre oblique, dans du SubRip — une accolade peut y être du texte. Dans l'ASS, toute
-    // accolade est un bloc (les commentaires aussi).
-    .replace(options.allBraces ? /\{[^}]*\}/g : /\{\\[^}]*\}/g, "");
+  const align = /\\an([1-9])/i.exec(spansText(text, delimitedSpans(text, "{", "}")))?.[1];
+  const withoutTags = withoutSpans(text, delimitedSpans(text, "<", ">"));
+  // Les blocs d'override ASS, `{\an8}`, `{\i1}` : ils apparaissaient à l'écran, glissés dans
+  // des pistes SubRip (sous-titres forcés d'une série, 22/09/2026). Seuls ceux qui commencent
+  // par une barre oblique, dans du SubRip — une accolade peut y être du texte. Dans l'ASS, toute
+  // accolade est un bloc (les commentaires aussi).
+  const clean = withoutSpans(withoutTags, delimitedSpans(withoutTags, "{", "}", options.allBraces ? undefined : "\\"));
   // Rien à placer quand il ne reste rien à dire : une réplique vide doit rester vide, pour être jetée.
   return align && align !== "2" && clean.trim() ? `{\\an${align}}${clean}` : clean;
+}
+
+/**
+ * Les plages `ouvrant … premier fermant` d'un texte, dans l'ordre — exactement les correspondances
+ * de `/<[^>]*>/g`, de `/\{[^}]*\}/g` et, avec `second`, de `/\{\\[^}]*\}/g` — en une seule passe.
+ *
+ * Ce sont les expressions qu'on employait, et elles étaient quadratiques (audit de sécurité du
+ * 10/12/2026, F56) : sur une suite de `<` sans aucun `>`, chaque position de départ parcourait le texte
+ * jusqu'au bout avant d'échouer. Un bloc de sous-titre d'un mégaoctet forgé ainsi — rien ne borne un
+ * bloc qu'une grappe — gelait l'onglet de quiconque ouvrait le film, sous-titres éteints compris : le
+ * remultiplexeur décode toutes les pistes texte. Ici, un ouvrant sans fermant après lui arrête la
+ * recherche : aucun ouvrant plus loin n'en trouvera un non plus, et c'est précisément ce que
+ * l'expression concluait, une position après l'autre. Le résultat est identique caractère pour
+ * caractère (`subtitleMarkup-lineaire.test.ts` le compare aux anciennes expressions).
+ */
+function delimitedSpans(text: string, open: string, close: string, second?: string): [number, number][] {
+  const spans: [number, number][] = [];
+  let from = 0;
+  for (;;) {
+    const start = text.indexOf(open, from);
+    if (start < 0) break;
+    if (second !== undefined && text[start + 1] !== second) {
+      from = start + 1;
+      continue;
+    }
+    const end = text.indexOf(close, start + (second === undefined ? 1 : 2));
+    if (end < 0) break;
+    spans.push([start, end + 1]);
+    from = end + 1;
+  }
+  return spans;
+}
+
+/** Le texte sans ces plages — ce que rendait `replace(expression, "")`. */
+function withoutSpans(text: string, spans: readonly [number, number][]): string {
+  if (spans.length === 0) return text;
+  let out = "";
+  let at = 0;
+  for (const [start, end] of spans) {
+    out += text.slice(at, start);
+    at = end;
+  }
+  return out + text.slice(at);
+}
+
+/** Ces plages mises bout à bout — ce que rendait `match(expression)?.join("") ?? ""`. */
+function spansText(text: string, spans: readonly [number, number][]): string {
+  let out = "";
+  for (const [start, end] of spans) out += text.slice(start, end);
+  return out;
 }
 
 /**

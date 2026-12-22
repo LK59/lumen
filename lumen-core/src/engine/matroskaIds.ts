@@ -84,6 +84,15 @@ export const ID = {
   Channels: 0x9f,
   AudioBitDepth: 0x6264,
 
+  /** Ce que le multiplexeur a fait subir au contenu des blocs d'une piste (voir `strippedHeader`). */
+  ContentEncodings: 0x6d80,
+  ContentEncoding: 0x6240,
+  ContentEncodingScope: 0x5032,
+  ContentEncodingType: 0x5033,
+  ContentCompression: 0x5034,
+  ContentCompAlgo: 0x4254,
+  ContentCompSettings: 0x4255,
+
   Cues: 0x1c53bb6b,
   CuePoint: 0xbb,
   CueTime: 0xb3,

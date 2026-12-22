@@ -22,6 +22,7 @@ import type { ByteSource } from "./byteSource";
 import type { CuePoint, MatroskaFile, MatroskaTrack, MediaSample, TrackColour } from "./matroska";
 import { trace } from "./trace";
 import { rememberedHeaders } from "./rememberedHeaders";
+import { MAX_SAMPLE_BYTES, oversizedMp4SampleMessage } from "./sampleBounds";
 
 /**
  * Où vit chaque échantillon d'une piste, et quand il passe — le pendant, pour un MP4, des grappes
@@ -548,6 +549,43 @@ function describeEntry(bytes: Uint8Array, handler: string, entry: Box): SampleEn
 
 // ─── Tables d'échantillons ────────────────────────────────────────────────────────────────────
 
+/**
+ * La plus grande description (`moov`) lue d'un tenant. Sa taille vient du fichier — une boîte de
+ * taille 0 court jusqu'à la fin, une taille sur 64 bits dit ce qu'elle veut —, et elle était lue en
+ * une fois, sans borne : un MP4 forgé dont le `moov` annonce le film entier faisait télécharger et
+ * garder des gigaoctets à l'onglet de quiconque ouvrait la fiche (`sheetHeaderWarmup`), avant toute
+ * lecture (audit de sécurité du 10/12/2026, F77). Mesuré le 11/12/2026 sur les 33 MP4 de la
+ * bibliothèque : 13,3 Mio au plus (dix pistes, trois heures), 12,1 ensuite. La borne du Matroska
+ * pour ce qu'il garde d'un tenant (`MAX_HELD_WHOLE`, matroska.ts), cinq fois le plus gros mesuré ;
+ * au-delà, le fichier part au lecteur serveur, comme tout refus nommé.
+ */
+const MAX_MOOV_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Le plus d'échantillons que les tables d'un fichier peuvent annoncer, toutes pistes comprises.
+ *
+ * Un `stsz` à taille fixe ne dit que leur nombre, sur quatre octets, sans les octets qui le
+ * prouveraient : quelques dizaines d'octets d'un `moov` forgé réclamaient quatre milliards
+ * d'échantillons, soit plus de 100 Go de tableaux typés, et autant de pistes que le `moov` en
+ * contient. Mesuré le 11/12/2026 : 2,0 millions au plus pour un fichier de la bibliothèque (neuf
+ * pistes son), 0,8 million pour trois heures d'image et de son. Quatre fois le plus gros — ~33
+ * octets par échantillon, 270 Mo de tables au pire.
+ */
+const MAX_SAMPLES = 8 * 1024 * 1024;
+
+/** Ce qui reste du budget d'échantillons d'un fichier, consommé piste après piste. */
+interface SampleBudget {
+  remaining: number;
+}
+
+/** Réserve `count` échantillons, ou refuse le fichier — avant d'allouer quoi que ce soit. */
+function reserveSamples(budget: SampleBudget, count: number): void {
+  if (count > budget.remaining) {
+    throw new Mp4Refusal(`MP4 : tables d'échantillons démesurées (plus de ${MAX_SAMPLES} échantillons) — refusé par ce lecteur.`);
+  }
+  budget.remaining -= count;
+}
+
 interface RawTrack {
   track: MatroskaTrack;
   enabled: boolean;
@@ -564,7 +602,8 @@ function sampleTable(
   number: number,
   timescale: number,
   shiftTicks: number,
-  timedText: boolean
+  timedText: boolean,
+  budget: SampleBudget
 ): Mp4TrackIndex | null {
   const dv = view(bytes);
   const boxes = children(bytes, stbl.body, stbl.end);
@@ -577,12 +616,18 @@ function sampleTable(
   if (stsz) {
     const fixed = dv.getUint32(stsz.body + 4);
     const count = dv.getUint32(stsz.body + 8);
+    // Une table de tailles plus longue que sa boîte lirait les octets des boîtes voisines.
+    if (fixed === 0 && 12 + count * 4 > stsz.end - stsz.body) throw new Mp4Refusal("MP4 : table des tailles (stsz) plus longue que sa boîte.");
+    reserveSamples(budget, count);
     sizes = new Uint32Array(count);
     if (fixed !== 0) sizes.fill(fixed);
     else for (let i = 0; i < count; i++) sizes[i] = dv.getUint32(stsz.body + 12 + i * 4);
   } else if (stz2) {
     const field = bytes[stz2.body + 7];
     const count = dv.getUint32(stz2.body + 8);
+    const tableBytes = field === 16 ? count * 2 : field === 8 ? count : Math.ceil(count / 2);
+    if (12 + tableBytes > stz2.end - stz2.body) throw new Mp4Refusal("MP4 : table des tailles (stz2) plus longue que sa boîte.");
+    reserveSamples(budget, count);
     sizes = new Uint32Array(count);
     const at = stz2.body + 12;
     for (let i = 0; i < count; i++) {
@@ -608,6 +653,9 @@ function sampleTable(
     const firstChunk = dv.getUint32(stsc.body + 8 + r * 12) - 1;
     const perChunk = dv.getUint32(stsc.body + 12 + r * 12);
     const nextFirst = r + 1 < runs ? dv.getUint32(stsc.body + 8 + (r + 1) * 12) - 1 : chunkCount;
+    // Zéro échantillon par bloc : rien à placer, et parcourir ses blocs un à un — jusqu'à quatre
+    // milliards, d'après des champs du fichier — tenait l'onglet sans rien produire.
+    if (perChunk === 0) continue;
     for (let c = firstChunk; c < nextFirst && c < chunkCount && sample < count; c++) {
       let at = chunkOffset(c);
       for (let k = 0; k < perChunk && sample < count; k++) {
@@ -677,7 +725,7 @@ function sampleTable(
   return { number, offsets, sizes, dtsUs, ctsUs, sync, lastDurationUs: Math.round(lastDelta * usPerTick), timedText };
 }
 
-function readTrak(bytes: Uint8Array, trak: Box, movieTimescale: number): RawTrack | null {
+function readTrak(bytes: Uint8Array, trak: Box, movieTimescale: number, budget: SampleBudget): RawTrack | null {
   const dv = view(bytes);
   const tkhd = child(bytes, trak, "tkhd");
   const mdia = child(bytes, trak, "mdia");
@@ -757,7 +805,7 @@ function readTrak(bytes: Uint8Array, trak: Box, movieTimescale: number): RawTrac
 
   // Rien à lire pour ce qu'on ne lira jamais : pochettes, chapitres, pistes de données.
   const indexed = track.type !== "other" && !described.chapters;
-  const index = indexed ? sampleTable(bytes, stbl, number, timescale, shiftTicks, track.codecId === "S_TEXT/UTF8") : null;
+  const index = indexed ? sampleTable(bytes, stbl, number, timescale, shiftTicks, track.codecId === "S_TEXT/UTF8", budget) : null;
   const sampleCount = index?.sizes.length ?? 0;
   if (index && sampleCount > 1) {
     const d = index.dtsUs[1] - index.dtsUs[0];
@@ -851,7 +899,12 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
   if (!moovBox) throw new Mp4Refusal("MP4 sans description (boîte moov introuvable).");
 
   // Le `moov` entier, en une lecture : il est petit devant le film (quelques mégaoctets pour
-  // trois heures), et le parcourir champ par champ coûterait une lecture par champ.
+  // trois heures), et le parcourir champ par champ coûterait une lecture par champ. Borné : sa
+  // taille vient du fichier (voir `MAX_MOOV_BYTES`).
+  const moovBytes = moovBox.end - moovBox.start;
+  if (moovBytes > MAX_MOOV_BYTES) {
+    throw new Mp4Refusal(`MP4 : description démesurée (moov de ${Math.round(moovBytes / 1048576)} Mio) — refusée par ce lecteur.`);
+  }
   const bytes = await source.read(moovBox.start, moovBox.end - moovBox.start);
   const moov: Box = { type: "moov", start: 0, body: moovBox.body - moovBox.start, end: bytes.length };
   const dv = view(bytes);
@@ -875,7 +928,8 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
     if (chap) for (let at = chap.body; at + 4 <= chap.end; at += 4) chapterTracks.add(dv.getUint32(at));
   }
 
-  const raw = traks.map((trak) => readTrak(bytes, trak, movieTimescale)).filter((t): t is RawTrack => t !== null);
+  const budget: SampleBudget = { remaining: MAX_SAMPLES };
+  const raw = traks.map((trak) => readTrak(bytes, trak, movieTimescale, budget)).filter((t): t is RawTrack => t !== null);
   for (const r of raw) {
     if (chapterTracks.has(r.track.number) && r.track.type !== "video" && r.track.type !== "audio") {
       r.track.type = "other";
@@ -928,6 +982,14 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
   }
 
   const indexes = raw.map((r) => r.index).filter((i): i is Mp4TrackIndex => i !== null);
+  // `Mp4SampleReader.next` lit chaque échantillon d'un tenant, à la taille que dit `stsz` : un
+  // échantillon forgé de 4 Gio était téléchargé et gardé par l'onglet (P8, sampleBounds.ts). Tout
+  // est connu ici, avant la moindre lecture : le fichier part au lecteur serveur comme tout refus.
+  // Seules les pistes que le lecteur lira comptent — une pochette écartée plus haut n'est jamais lue.
+  for (const index of indexes) {
+    const sizes = index.sizes;
+    for (let i = 0; i < sizes.length; i++) if (sizes[i] > MAX_SAMPLE_BYTES) throw new Mp4Refusal(oversizedMp4SampleMessage(sizes[i]));
+  }
   const starts = new Map<number, number>();
   const videoIndex = main?.index ?? null;
   const cues = videoIndex ? buildCues(videoIndex, indexes, starts) : [];

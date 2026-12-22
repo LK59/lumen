@@ -727,7 +727,17 @@ otherwise make one read fetch and hold gigabytes, enough for iOS to kill the pag
   from the point just before;
 - a laced block that does not add up is handed back whole (`unlace`): a fixed lacing whose payload
   does not divide evenly used to drop its last bytes and misplace every frame boundary, and an EBML
-  lacing whose deltas reached a negative size moved the cursor backwards.
+  lacing whose deltas reached a negative size moved the cursor backwards;
+- a block larger than 64 MiB (`MAX_SAMPLE_BYTES`, `src/engine/sampleBounds.ts`) or a cluster whose blocks
+  add up to more than 256 MiB (`MAX_CLUSTER_BYTES`) is not read. A cluster is held whole before its first
+  sample leaves, so bounding each block alone did not bound the memory. For the remuxer's main reader,
+  where the file says film remains, it counts as an unreadable zone; every other reader gets a named
+  error (`OversizedSample`). The largest real block measured on 11 642 files is 1.6 MiB.
+
+**Bytes removed from the head of every frame are put back** (`strippedHeader`, the "header removal"
+compression that mkvmerge applied by default until 2011). Ignored, it left AC-3 without its sync word,
+hence silent, and shifted the first picture length. Only a single such encoding of at most 16 bytes is
+undone; the header is put back per frame, so each frame of a laced block gets its own.
 
 **A header with no duration takes it from the track tags** (`DURATION`, the mkvmerge and ffmpeg
 convention; the longest one, as ffmpeg does). They are read only in that case, since they often
@@ -826,6 +836,10 @@ nearly, when nothing needs doing.
 - **Fragmented MP4** (a top-level `moof`, an `mvex` box, or sample tables with no samples) is
   refused with a named error (`Mp4Refusal`) before any path is tried; the host hands the file to
   its fallback player (see [Path selection](#path-selection)).
+- **Its sizes are bounded too**, each with an `Mp4Refusal` before anything is allocated or fetched: a
+  `moov` over 64 MiB (`MAX_MOOV_BYTES`), sample tables announcing more than 8 388 608 samples in all
+  (`MAX_SAMPLES`; a few forged bytes could ask for four billion), a size table longer than its box, and
+  a sample over 64 MiB (`MAX_SAMPLE_BYTES`).
 
 The unreadable-stretch detection of the Matroska reader has no MP4 counterpart: an MP4 is read
 through its sample index, with no header to parse along the way, so damaged bytes inside `mdat`
@@ -1606,7 +1620,9 @@ reads it back. The engine never selects a subtitle track on its own: a new `Remu
 
 **Markup is stripped in one place**, for internal tracks and external files alike
 (`stripSubtitleMarkup`). There used to be two paths to the same screen and only one that cleaned: a film
-whose four internal tracks are SubRip showed an italic line wrapped in its tags.
+whose four internal tracks are SubRip showed an italic line wrapped in its tags. It works in a single pass:
+the regular expressions it replaces were quadratic, and a forged block of a megabyte of `<` froze the page,
+subtitles off included, since every text track is decoded.
 
 - Everything between angle brackets goes: `<i>`, `<b>`, `<font color="…">`, WebVTT's `<v Speaker>` and its
   karaoke marks `<00:00:01.000>`. The cut is deliberately wide: a line containing "5 < 10" and a ">" further
