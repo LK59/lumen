@@ -215,6 +215,19 @@ describe("un MP4 dans le remultiplexeur", () => {
     expect(audio[0].decode - delayUs).toBeGreaterThan(400_000);
   });
 
+  it("une version allégée jouée avant la première image fixe le décalage : l'original s'y tient ensuite", async () => {
+    const { remuxer } = await open("a-faststart", 2);
+    remuxer.settleDelay();
+    const { presentationDelaySeconds } = remuxer.diagnostics();
+    expect(presentationDelaySeconds).toBeGreaterThan(0.2);
+    const { video, audio } = await drain(remuxer);
+    expect(remuxer.diagnostics().presentationDelaySeconds).toBe(presentationDelaySeconds);
+    // L'image et le son, décalés ensemble, et rien qui se présente avant d'être décodé.
+    expect(video[0].presentation).toBeCloseTo(presentationDelaySeconds * 1e6, -2);
+    expect(video.every((s) => s.presentation >= s.decode)).toBe(true);
+    expect(Math.abs(audio[0].decode - video[0].presentation)).toBeLessThan(25_000);
+  });
+
   it("une pochette rangée comme piste n'est jamais prise pour le film", async () => {
     const { video, remuxer } = await open("f-cover-track", 3);
     expect(video.number).toBe(2);

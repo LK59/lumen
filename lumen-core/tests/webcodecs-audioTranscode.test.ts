@@ -435,6 +435,62 @@ describe("AudioTranscoder", () => {
     expect(new Set(times).size).toBe(times.length);
   });
 
+  describe("le délai de l'amorçage surveille l'encodeur, pas le téléchargement (28/12/2026)", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    /** Des blocs dont le premier met `ms` à arriver du fichier. */
+    const late = (ms: number) =>
+      (async function* () {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+        yield* decoded(40);
+      })();
+
+    /** Le message du refus, ou `null` si l'ouverture a réussi, et l'instant où elle s'est décidée. */
+    async function outcome() {
+      const { AudioTranscoder } = await load();
+      const startedAt = Date.now();
+      let done: { error: string | null; ms: number } | null = null;
+      void AudioTranscoder.open(source as never, track as never).then(
+        () => (done = { error: null, ms: Date.now() - startedAt }),
+        (e: Error) => (done = { error: e.message, ms: Date.now() - startedAt })
+      );
+      await vi.advanceTimersByTimeAsync(120_000);
+      return done as { error: string | null; ms: number } | null;
+    }
+
+    it("un son qui met dix-sept secondes à arriver ouvre quand même", async () => {
+      vi.stubGlobal("AudioEncoder", fakeEncoderClass());
+      samples.mockImplementation(() => late(17_000));
+      expect((await outcome())?.error).toBeNull();
+    });
+
+    it("un encodeur muet est toujours refusé en huit secondes, attente du fichier non comprise", async () => {
+      // Il garde sa file pleine et ne rend rien : l'amorçage attend l'encodeur, pas le fichier.
+      const Base = fakeEncoderClass();
+      vi.stubGlobal(
+        "AudioEncoder",
+        class extends Base {
+          encodeQueueSize = 99;
+          encode() {}
+        }
+      );
+      // Un bloc toutes les 5 ms ferait compter la lecture ; ici le décodeur rend tout de suite, puis s'arrête à l'encodeur.
+      samples.mockImplementation(() => decoded(1e9));
+      const result = await outcome();
+      expect(result?.error).toMatch(/n'a pas répondu en 8 s/);
+      expect(result?.ms).toBeLessThan(9_000);
+    });
+
+    it("un décodeur qui ne rend jamais rien finit par être refusé, sous son propre nom", async () => {
+      vi.stubGlobal("AudioEncoder", fakeEncoderClass());
+      samples.mockImplementation(() => late(1e9));
+      const result = await outcome();
+      expect(result?.error).toMatch(/Le son n'est pas arrivé en 30 s/);
+      expect(result?.ms).toBeLessThan(31_000);
+    });
+  });
+
   it("ferme l'encodeur et le décodeur quand le décodeur lâche pendant l'amorçage", async () => {
     // L'erreur de l'amorçage remontait telle quelle : l'encodeur de la tentative, que rien
     // d'autre ne connaissait, restait ouvert — le navigateur n'en accorde qu'un nombre fixe —, et
@@ -580,29 +636,45 @@ describe("AudioTranscoder — horloges du son", () => {
     };
   }
 
-  it("voit un trou du fichier qu'un encodeur qui compte ses échantillons ne voit pas", async () => {
-    // Cet encodeur compte : ses instants ne sautent pas le trou. C'est précisément le cas où le
-    // son prend de l'avance sur l'image, sans que rien ne le voie.
+  it("un trou du fichier est comblé : l'encodeur qui compte ses échantillons reste sur l'image (24/12/2026)", async () => {
+    // Cet encodeur compte : ses instants ne sautaient pas le trou, et le son prenait 40 ms d'avance.
     vi.stubGlobal("AudioEncoder", countingEncoderClass());
     samples.mockImplementation(() => withGap(400, 200, 0.04));
     const { AudioTranscoder } = await load();
     const transcoder = await AudioTranscoder.open(source as never, track as never);
-    await transcoder.framesUpTo(5);
+    const frames = await transcoder.framesUpTo(Infinity);
     const stats = transcoder.timingStats;
-    expect(Math.abs(stats.sourceUs - 40_000)).toBeLessThan(1_000);
+    expect(Math.abs(stats.sourceUs)).toBeLessThan(1_000);
     expect(Math.abs(stats.encoderUs)).toBeLessThan(1_000);
+    // 400 blocs de 512 images et 40 ms de silence.
+    expect(frames).toHaveLength(Math.floor((400 * 512 + 0.04 * 48000) / 1024));
   });
 
-  it("montre aussi l'encodeur qui se recale sur ses entrées : les deux écarts se suivent", async () => {
-    // Le trou tombe entre deux images : le double repart de l'instant de son entrée.
+  it("s'ouvre dans la fin muette d'une piste : le silence suffit à amorcer l'encodeur (24/12/2026)", async () => {
+    vi.stubGlobal("AudioEncoder", countingEncoderClass());
+    samples.mockImplementation(() =>
+      (async function* () {
+        for (const s of [12, 14]) yield { planes: Array.from({ length: 6 }, () => new Float32Array(0)), sampleRate: 48000, timestampSeconds: s };
+      })()
+    );
+    const { AudioTranscoder } = await load();
+    const transcoder = await AudioTranscoder.open(source as never, track as never, 10);
+    expect(transcoder.firstPrimedSeconds).toBeNull();
+    const frames = await transcoder.framesUpTo(Infinity);
+    expect(frames[0].timestampUs).toBe(10_000_000);
+    expect(frames).toHaveLength(Math.floor((4 * 48000) / 1024));
+  });
+
+  it("montre l'encodeur qui se recale sur ses entrées : un son plus long que ses instants, qu'aucun silence ne rattrape", async () => {
+    // L'instant recule entre deux images : le double repart de l'instant de son entrée.
     vi.stubGlobal("AudioEncoder", fakeEncoderClass());
-    samples.mockImplementation(() => withGap(400, 200, 0.04));
+    samples.mockImplementation(() => withGap(400, 200, -0.04));
     const { AudioTranscoder } = await load();
     const transcoder = await AudioTranscoder.open(source as never, track as never);
     await transcoder.framesUpTo(5);
     const stats = transcoder.timingStats;
-    expect(Math.abs(stats.sourceUs - 40_000)).toBeLessThan(1_000);
-    expect(Math.abs(stats.encoderUs - 40_000)).toBeLessThan(1_000);
+    expect(Math.abs(stats.sourceUs + 40_000)).toBeLessThan(1_000);
+    expect(Math.abs(stats.encoderUs + 40_000)).toBeLessThan(1_000);
   });
 
   it("ne voit rien sur un flux continu, même sur des milliers d'images (pas d'arrondi qui s'additionne)", async () => {

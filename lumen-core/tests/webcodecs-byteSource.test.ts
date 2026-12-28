@@ -62,6 +62,44 @@ const chunksAsked = () => [...new Set(asked.map(([from]) => from / CHUNK))].sort
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
 describe("HttpByteSource", () => {
+  it("lue au fil de l'eau pour la bascule fluide, une plage rend les mêmes octets, et rien n'est lu ainsi sans elle", async () => {
+    let [streamed, whole] = [0, 0];
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit & { headers?: Record<string, string> }) => {
+      if (init?.method === "HEAD") return { ok: true, headers: { get: () => String(SIZE) } };
+      const [, from, to] = /bytes=(\d+)-(\d+)/.exec(init?.headers?.Range ?? "")!.map(Number);
+      const bytes = Uint8Array.from({ length: to - from + 1 }, (_, i) => (from + i) % 251);
+      return {
+        status: 206,
+        headers: { get: () => `bytes ${from}-${to}/${SIZE}` },
+        arrayBuffer: async () => (whole++, bytes.buffer),
+        get body() {
+          streamed++;
+          // Des morceaux inégaux, comme le réseau les rend.
+          let [at, size] = [0, 7];
+          return new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (at >= bytes.length) return controller.close();
+              controller.enqueue(bytes.slice(at, at + size));
+              at += size;
+              size = (size * 3) % 100_003;
+            },
+          });
+        },
+      };
+    });
+    const source = await HttpByteSource.open("/film.mkv");
+    await settle();
+    expect(streamed).toBe(0);
+    source.countArrivals = true;
+    const before = whole;
+    const read = await source.read(5 * CHUNK + 123, 300_000);
+    expect(streamed).toBeGreaterThan(0);
+    expect(whole).toBe(before);
+    expect(read.length).toBe(300_000);
+    expect(read.every((byte, i) => byte === (5 * CHUNK + 123 + i) % 251)).toBe(true);
+    source.close();
+  });
+
   it("fetches both ends of the file before anyone asks", async () => {
     // A Matroska file is read from the front for its header and from wherever the Cues were
     // written for its index, which on a file made for streaming is the very end. Fetched one
@@ -486,7 +524,7 @@ describe("HttpByteSource — une taille déjà connue", () => {
     const disk = {
       has: (index: number) => index === 0,
       read: () => new Promise<Uint8Array | null>((resolve) => (release = resolve)),
-      verify: () => {},
+      verify: () => true,
     };
     const source = await HttpByteSource.open("/film.mkv", SIZE, disk);
     await settle();
@@ -1063,6 +1101,42 @@ describe("le silence du réseau (§97)", () => {
     source.close();
   });
 
+  it("une lecture ratée juste avant une longue pause ne fait pas compter la pause (24/12/2026)", async () => {
+    fakeWindow();
+    vi.stubGlobal("navigator", { onLine: true });
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+    vi.useFakeTimers();
+    const source = await HttpByteSource.open("/pause-silence.mkv", SIZE);
+    const failed = source.read(3 * CHUNK, 4).catch(() => null);
+    await vi.advanceTimersByTimeAsync(5000);
+    await failed;
+    await vi.advanceTimersByTimeAsync(120_000);
+    // Le saut d'après : sa requête vient de partir, elle n'attend pas depuis deux minutes.
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    void source.read(7 * CHUNK, 4).catch(() => null);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(source.networkSilentMs()).toBeLessThan(2000);
+    source.close();
+  });
+
+  it("une lecture ratée juste avant une longue pause ne fait pas compter la pause (24/12/2026)", async () => {
+    fakeWindow();
+    vi.stubGlobal("navigator", { onLine: true });
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+    vi.useFakeTimers();
+    const source = await HttpByteSource.open("/pause-silence.mkv", SIZE);
+    const failed = source.read(3 * CHUNK, 4).catch(() => null);
+    await vi.advanceTimersByTimeAsync(5000);
+    await failed;
+    await vi.advanceTimersByTimeAsync(120_000);
+    // Le saut d'après : sa requête vient de partir, elle n'attend pas depuis deux minutes.
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    void source.read(7 * CHUNK, 4).catch(() => null);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(source.networkSilentMs()).toBeLessThan(2000);
+    source.close();
+  });
+
   it("refus immédiat (`onLine` vrai) : chaque lecture échoue en ~2 s, mais le silence dure d'un essai à l'autre", async () => {
     fakeWindow();
     vi.stubGlobal("navigator", { onLine: true });
@@ -1122,6 +1196,98 @@ describe("le silence du réseau (§97)", () => {
       await read;
     }
     expect(worst).toBeLessThan(10_000);
+    source.close();
+  });
+});
+
+/** Le serveur répond, et dit que le fichier n'est plus là (24/12/2026) : pas une coupure. */
+describe("un fichier disparu pendant la lecture", () => {
+  const answer = (statuses: number[]) => {
+    let calls = 0;
+    vi.stubGlobal("navigator", { onLine: true });
+    vi.stubGlobal("fetch", async (_u: string, init?: { headers?: Record<string, string> }) => {
+      const [, from, to] = /bytes=(\d+)-(\d+)/.exec(init?.headers?.Range ?? "")!.map(Number);
+      const status = from === 5 * CHUNK ? statuses[Math.min(calls++, statuses.length - 1)] : 206;
+      return { status, headers: { get: () => `bytes ${from}-${to}/${SIZE}` }, arrayBuffer: async () => new Uint8Array(to - from + 1).buffer };
+    });
+    return () => calls;
+  };
+  const readWith = async (statuses: number[]) => {
+    const calls = answer(statuses);
+    vi.useFakeTimers();
+    const source = (await HttpByteSource.open(`/disparu-${statuses.join("-")}.mkv`, SIZE)).withoutReadahead();
+    const read = source.read(5 * CHUNK, 4).then((b) => b.length, (e: Error & { network?: boolean }) => ({ message: e.message, network: e.network === true }));
+    await vi.advanceTimersByTimeAsync(4000);
+    const result = await read;
+    source.close(false);
+    return { result, calls: calls() };
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it.each([404, 410])("%i à chaque tentative : l'erreur exacte, qui n'est pas celle du réseau", async (status) => {
+    const { result, calls } = await readWith([status]);
+    expect(result).toEqual({ message: `Le serveur a refusé la plage demandée (statut ${status}).`, network: false });
+    expect(calls).toBe(4);
+  });
+
+  it("un 404 passager se redemande ; mêlé à d'autres refus, ou un 403, c'est toujours le réseau", async () => {
+    expect((await readWith([404, 206])).result).toBe(4);
+    expect((await readWith([503, 404])).result).toMatchObject({ network: true });
+    expect((await readWith([403])).result).toMatchObject({ network: true });
+  });
+});
+
+// Un proxy accepte tout ce qu'on lui demande, et rien de ce que la page coupe n'en ressort (28/12/2026).
+describe("une ouverture prudente", () => {
+  /** Le début est déjà là, comme gardé sur l'appareil ; chaque plage met `bits / bps` à venir, après `serverMs` de réponse. */
+  async function opened(bps: () => number, serverMs = 0) {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit & { headers?: Record<string, string> }) => {
+      const [, from, to] = /bytes=(\d+)-(\d+)/.exec(init?.headers?.Range ?? "")!.map(Number);
+      asked.push([from, to]);
+      await new Promise((r) => setTimeout(r, serverMs));
+      const arrayBuffer = async () => {
+        await new Promise((r) => setTimeout(r, ((to - from + 1) * 8000) / bps()));
+        return Uint8Array.from({ length: to - from + 1 }, (_, i) => (from + i) % 251).buffer;
+      };
+      return { status: 206, headers: { get: () => `bytes ${from}-${to}/${SIZE}` }, arrayBuffer };
+    });
+    const disk = { has: (i: number) => i === 0 || i === 9, read: async () => new Uint8Array(CHUNK), verify: () => true };
+    const source = await HttpByteSource.open("/film.mkv", SIZE, disk as never);
+    source.openWarily();
+    await source.read(0, 4);
+    return source;
+  }
+  afterEach(() => vi.useRealTimers());
+  const total = () => asked.reduce((n, [from, to]) => n + to - from + 1, 0);
+
+  it("lien très faible : jamais plus d'un bout en file, et les bons octets", async () => {
+    const source = await opened(() => 0.5e6);
+    expect(asked).toEqual([]);
+    const read = source.read(CHUNK + 5, 300_000);
+    await vi.advanceTimersByTimeAsync(8000);
+    // Ce qui est arrivé en huit secondes, et un bout de plus.
+    expect(total()).toBeLessThanOrEqual((0.5e6 / 8) * 8 + 128 * 1024);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await read).every((byte, i) => byte === (CHUNK + 5 + i) % 251)).toBe(true);
+    source.close();
+  });
+
+  it.each([0, 1500])("lien rapide, serveur qui répond en %i ms : un bout, puis tout le reste et l'avance entière", async (serverMs) => {
+    const source = await opened(() => 60e6, serverMs);
+    const read = source.read(CHUNK, 1000);
+    await vi.advanceTimersByTimeAsync(200 + 2 * serverMs);
+    await read;
+    expect(asked.slice(0, 2)).toEqual([[CHUNK, CHUNK + 128 * 1024 - 1], [CHUNK + 128 * 1024, 2 * CHUNK - 1]]);
+    expect(asked.length).toBe(8);
+    source.close();
+  });
+
+  it("la première image rend l'avance, quoi qu'ait montré le lien", async () => {
+    const source = await opened(() => 0.5e6);
+    void source.read(CHUNK, 1000).catch(() => {});
+    source.seekSettled();
+    expect(asked.length).toBeGreaterThanOrEqual(6);
     source.close();
   });
 });

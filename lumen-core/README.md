@@ -11,7 +11,11 @@ It knows nothing about the application hosting it. What it asks of its host is i
 
 | Document | What it covers |
 |---|---|
+| [`npm-readme.md`](npm-readme.md) | The five-minute guide, and the front page of the npm package |
 | [`docs/ENGINE.md`](docs/ENGINE.md) | The technical reference: how each module works, the rule it follows and the measurement behind it, with diagrams of the engine, of one playback, of the audio chain, of a seek and of a loss |
+| [`examples/player.ts`](examples/player.ts) | A complete host, ready to copy: open, play, seek, change track, hand over, destroy |
+| [`examples/slow-connection.ts`](examples/slow-connection.ts) | Optional: the same host with a lighter version on a slow connection |
+| [`docs/INTEGRATORS.md`](docs/INTEGRATORS.md) | What changes from one version to the next for a project that embeds the engine |
 | [`benches/README.md`](benches/README.md) | The byte-identity benches and the comparison against Jellyfin |
 | [`../docs/jellyfin-web-bridge.md`](../docs/jellyfin-web-bridge.md) | How the Jellyfin web client hosts the engine |
 
@@ -24,6 +28,7 @@ It knows nothing about the application hosting it. What it asks of its host is i
 | `src/engine/` | The engine: containers (Matroska, MP4), remux, Media Source handling, byte source, audio |
 | `src/engine/{truehd,ac3dts,aac}/` | The WebAssembly decoders (FFmpeg) and the worker that runs them |
 | `src/support/` | Dependency-free modules the engine uses: browser engine detection, network state, link measurement, audio track choice |
+| `examples/` | Integration examples, type-checked and tested with the engine |
 | `tests/` | The test suite (Vitest) and its fixtures |
 | `benches/` | Byte-identity benches, see [`benches/README.md`](benches/README.md), and the comparison against Jellyfin |
 | `test-page/` | A page that plays a file from a URL, its byte-range server, and its scenario in a real browser |
@@ -39,6 +44,7 @@ run npm install        # once
 run npx tsc --noEmit   # types
 run npx vitest run     # tests
 run node build.mjs     # dist/
+run npm run pack       # dist/, then npm/: the npm package, ready but not published
 ```
 
 `build.mjs` produces `dist/lumen-core.js` (an ES module) and its chunks, and copies next to them, **byte for
@@ -65,6 +71,10 @@ try {
 }
 ```
 
+This is the shortest form. [`examples/player.ts`](examples/player.ts) is the one to copy: it also reopens after a loss, tells a
+refused file from a lost network, and changes audio track. The lighter version for slow connections is off unless you
+ask for it: [`examples/slow-connection.ts`](examples/slow-connection.ts).
+
 Three rules of the contract, all shown in [`test-page/index.html`](test-page/index.html):
 
 - seeks go through `playback.seek()`, not `video.currentTime`;
@@ -90,4 +100,4 @@ change of behaviour: the benches in `benches/` compare its output with the origi
 comments are in French and refer to Laterna documents (`DECISIONS.md §...`, `DOC-TECH.md`); the
 [engine reference](docs/ENGINE.md#where-the-code-comments-point) says which of its sections carries each rule.
 
-AGPL-3.0, like Laterna.
+[MPL-2.0](LICENSE). Laterna and the Jellyfin plugin stay under AGPL-3.0.

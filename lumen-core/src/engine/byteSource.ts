@@ -1,8 +1,8 @@
 import { noteFetchRetrying, noteFetchSettled } from "../support/networkTrouble";
 import { hostSaysSessionEnded, linkShaper, noteRangeRefused, withHostHeaders } from "../host";
 import { trace } from "./trace";
-import { diagInterval, diagNow, diagRequest, diagRequestFailed } from "./playbackDiagnosis";
-import { meterOpeningRequest } from "../support/slowLink";
+import { diagArriving, diagInterval, diagNow, diagRequest, diagRequestFailed, type Arriving } from "./playbackDiagnosis";
+import { meterOpeningRequest, readCounted } from "../support/slowLink";
 // Random access over a media file, for the native player's remuxer.
 //
 // The demuxer needs to jump around a file that can be 40 GB: read the header, jump to the end
@@ -173,6 +173,17 @@ const PREFETCH_CHUNKS = 6;
 const SEEK_PREFETCH_CHUNKS = 2;
 
 /**
+ * À une ouverture prudente (`openWarily`), tant que le lien n'a rien montré : un morceau à la fois, demandé par bouts.
+ *
+ * Un proxy peut accepter d'avance tout ce qu'on lui demande (16 Mo par connexion, 28/12/2026) : les six morceaux partaient dans sa
+ * file en une seconde, et rien de ce que la page coupe ne les en retire. À 0,3 Mb/s, la version allégée attendait plus de 75 s
+ * derrière eux, et le film ne démarrait jamais. Un bout arrivé vite rend le morceau entier, un morceau arrivé vite rend l'avance.
+ */
+const WARY_PIECE = 128 * 1024;
+const WARY_WHOLE_BPS = 3e6;
+const WARY_AHEAD_BPS = 8e6;
+
+/**
  * Juste après un saut, une requête qui n'a reçu aucun octet en ce temps est redemandée.
  *
  * Banc iPhone du 22/09/2026, 5G en itinérance : un saut sans un octet en quinze secondes, douze
@@ -242,6 +253,12 @@ function readSignal(playerSignal: AbortSignal): AbortSignal {
   if (typeof any !== "function" || typeof AbortSignal.timeout !== "function") return playerSignal;
   return any([playerSignal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
 }
+
+/**
+ * Combien de temps le silence d'une demande perdue attend la suivante. Au-dessus du plus long écart
+ * entre deux essais d'une coupure tenue (8 s, `MseSource`) : la borne de 48 s (§97) les traverse.
+ */
+const FAILED_DEMAND_LINGERS_MS = 15_000;
 
 /** How long a read waits for the network to come back before admitting it is not going to. */
 const OFFLINE_PATIENCE_MS = 60_000;
@@ -386,6 +403,31 @@ export class SessionEnded extends Error {
   }
 }
 
+/** Le serveur dit que ce fichier n'existe pas ou plus (404, 410) — le libellé de tout refus de plage. */
+class FileGone extends Error {
+  constructor(status: number) {
+    super(`Le serveur a refusé la plage demandée (statut ${status}).`);
+    this.name = "FileGone";
+  }
+}
+
+/**
+ * Le serveur annonce un autre fichier que celui dont des octets gardés sur l'appareil viennent d'être
+ * lus (24/12/2026) : l'en-tête et l'index du lecteur sont ceux de l'ancien. Rien de ce que cette source
+ * rendrait encore n'irait avec ; elle doit être rouverte, et la suivante ne lira que le nouveau.
+ */
+export class FileReplaced extends Error {
+  readonly replaced = true;
+  constructor() {
+    super("Le fichier a été remplacé depuis sa copie sur l'appareil.");
+    this.name = "FileReplaced";
+  }
+}
+
+export function isFileReplaced(error: unknown): boolean {
+  return error instanceof Error && "replaced" in error && error.replaced === true;
+}
+
 export class ReadAbandoned extends Error {
   readonly abandoned = true;
   constructor() {
@@ -481,7 +523,14 @@ function closedSource(): Error {
  */
 const HANDOVER_MS = 5_000;
 type Kept = { first: number; last: number } | null;
-type Handover = { size: number; chunks: Map<number, Uint8Array>; kept: Kept; reserve: Map<number, Uint8Array> };
+type Handover = {
+  size: number;
+  chunks: Map<number, Uint8Array>;
+  kept: Kept;
+  reserve: Map<number, Uint8Array>;
+  /** Les morceaux venus de l'appareil que le serveur n'a pas encore confirmés — voir `fromDevice`. */
+  fromDevice: Set<number>;
+};
 let handover: (Handover & { url: string; timer: ReturnType<typeof setTimeout> }) | null = null;
 
 function takeHandover(url: string): Handover | null {
@@ -489,7 +538,7 @@ function takeHandover(url: string): Handover | null {
   const taken = handover;
   clearTimeout(taken.timer);
   handover = null;
-  return { size: taken.size, chunks: taken.chunks, kept: taken.kept, reserve: taken.reserve };
+  return { size: taken.size, chunks: taken.chunks, kept: taken.kept, reserve: taken.reserve, fromDevice: taken.fromDevice };
 }
 
 /**
@@ -506,7 +555,8 @@ export function holdsHandover(url: string): boolean {
  * après une erreur — la retrouve au lieu de retélécharger jusqu'à 150 Mo (chasse aux défauts du 28/09).
  * La réserve de la nouvelle source rend d'elle-même ce qui ne sert plus à sa position.
  */
-function leaveHandover(url: string, size: number, chunks: Map<number, Uint8Array>, kept: Kept, reserve: Map<number, Uint8Array>): void {
+function leaveHandover(url: string, left: Handover): void {
+  const { chunks, reserve } = left;
   if (handover) clearTimeout(handover.timer);
   if (chunks.size === 0 && reserve.size === 0) {
     handover = null;
@@ -515,7 +565,7 @@ function leaveHandover(url: string, size: number, chunks: Map<number, Uint8Array
   const timer = setTimeout(() => {
     if (handover?.chunks === chunks) handover = null;
   }, HANDOVER_MS);
-  handover = { url, size, chunks, kept, reserve, timer };
+  handover = { ...left, url, timer };
 }
 
 /** Pour les tests : l'état d'une page neuve. */
@@ -542,17 +592,17 @@ export function forgetHandover(): void {
  */
 const PREPARED_MS = 3 * 60_000;
 const MAX_PREPARED = 2;
-const prepared = new Map<string, { size: number; chunks: Map<number, Uint8Array>; timer: ReturnType<typeof setTimeout> }>();
+const prepared = new Map<string, { size: number; chunks: Map<number, Uint8Array>; fromDevice: Set<number>; timer: ReturnType<typeof setTimeout> }>();
 
 function takePrepared(key: string): Handover | null {
   const entry = prepared.get(key);
   if (!entry) return null;
   clearTimeout(entry.timer);
   prepared.delete(key);
-  return { size: entry.size, chunks: entry.chunks, kept: null, reserve: new Map() };
+  return { size: entry.size, chunks: entry.chunks, kept: null, reserve: new Map(), fromDevice: entry.fromDevice };
 }
 
-function leavePrepared(key: string, size: number, chunks: Map<number, Uint8Array>): void {
+function leavePrepared(key: string, size: number, chunks: Map<number, Uint8Array>, fromDevice: Set<number>): void {
   const before = prepared.get(key);
   if (before) clearTimeout(before.timer);
   prepared.delete(key);
@@ -560,12 +610,41 @@ function leavePrepared(key: string, size: number, chunks: Map<number, Uint8Array
   const timer = setTimeout(() => {
     if (prepared.get(key)?.chunks === chunks) prepared.delete(key);
   }, PREPARED_MS);
-  prepared.set(key, { size, chunks, timer });
+  prepared.set(key, { size, chunks, fromDevice, timer });
   while (prepared.size > MAX_PREPARED) {
     const oldest = prepared.keys().next().value!;
     clearTimeout(prepared.get(oldest)!.timer);
     prepared.delete(oldest);
   }
+}
+
+/**
+ * Lit ces plages du fichier morceau par morceau, dans l'ordre donné, `lanes` à la fois. Un morceau avant chacune : le son
+ * s'amorce une grappe plus tôt que l'image. Borné : un groupe d'images très long ne fait pas télécharger des dizaines de
+ * mégaoctets. `progress` reçoit la part lue, de 0 à 1.
+ */
+export async function readZones(
+  source: Pick<ByteSource, "size" | "read">,
+  zones: { from: number; to: number }[],
+  maxChunks: number,
+  lanes = maxChunks,
+  progress?: (share: number) => void
+): Promise<void> {
+  const wanted = new Set<number>();
+  for (const zone of zones) {
+    const last = Math.floor(Math.min(zone.to, source.size - 1) / CHUNK_SIZE);
+    for (let index = Math.max(0, Math.floor(zone.from / CHUNK_SIZE) - 1); index <= last && wanted.size < maxChunks; index += 1) wanted.add(index);
+  }
+  const chunks = [...wanted];
+  let next = 0;
+  let done = 0;
+  const lane = async () => {
+    while (next < chunks.length) {
+      await source.read(chunks[next++] * CHUNK_SIZE, 1);
+      progress?.(++done / chunks.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(lanes, chunks.length) }, lane));
 }
 
 /** Des morceaux préparés attendent-ils sous ce nom ? Regardé sans les prendre. */
@@ -590,8 +669,8 @@ export interface DiskChunks {
   has(index: number): boolean;
   /** Le morceau, ou null s'il n'a pas pu être relu — le réseau prend alors le relais. */
   read(index: number): Promise<Uint8Array | null>;
-  /** Ce que le serveur annonce à la première réponse : un écart retire la couche pour de bon. */
-  verify(total: number, lastModified: string | null): void;
+  /** Ce que le serveur annonce à la première réponse, et si c'est bien ce fichier-là : un écart retire la couche pour de bon. */
+  verify(total: number, lastModified: string | null): boolean;
 }
 
 /** D'où sont venus les octets d'une ouverture — pour la ligne `start` du journal. */
@@ -633,7 +712,7 @@ export class HttpByteSource implements ByteSource {
   private onSizeCorrected: (() => void) | null = null;
 
   /**
-   * `fn` est appelée une fois si `checkTotal` corrige la taille : le fichier n'est plus celui qu'on
+   * `fn` est appelée une fois si `checkTotal` corrige la taille, ou trouve une autre date que l'appareil : le fichier n'est plus celui qu'on
    * croyait, et ce qui a été gardé ailleurs sous son adresse (l'en-tête lu) doit être oublié.
    * Tout de suite si c'est déjà fait : les deux premières plages partent dès l'ouverture
    * (`warmed`), et leur réponse peut précéder celui qui s'y abonne.
@@ -644,6 +723,16 @@ export class HttpByteSource implements ByteSource {
   }
   /** Le total annoncé par une réponse a été lu et comparé : voir `checkTotal`. */
   private totalChecked = false;
+  /**
+   * Les morceaux en mémoire venus de l'appareil, et si une lecture en a rendu un. Jusqu'à la première
+   * réponse du serveur, ils peuvent être ceux d'un fichier remplacé depuis — voir `checkTotal`.
+   */
+  private fromDevice = new Set<number>();
+  private deviceRead = false;
+  private replaced = false;
+  /** Les octets eux-mêmes : un morceau en route vers une lecture quand l'écart est constaté. */
+  private readonly deviceBuffers = new WeakSet<Uint8Array>();
+  private deviceStale = false;
   private readonly url: string;
   private chunks = new Map<number, Uint8Array>();
   /** Les morceaux à garder de préférence, bornes comprises — voir `keep`. */
@@ -652,6 +741,11 @@ export class HttpByteSource implements ByteSource {
   /** L'interrupteur de chaque morceau en vol — pour n'abandonner que ceux qui ne servent plus. */
   private readonly inflightControllers = new Map<number, AbortController>();
   private readonly controller = new AbortController();
+  /**
+   * Compter les octets à mesure qu'ils arrivent, pas morceau par morceau : la bascule fluide juge ainsi en deux secondes un
+   * lien qui tombe, au lieu de dix-sept. Les mêmes octets, rendus au même moment. Jamais pendant une ouverture.
+   */
+  countArrivals = false;
   /** Voir `NetworkWindow` : remis à zéro à chaque `abandon`, c'est-à-dire à chaque saut. */
   /** Jusqu'à quand la lecture en avance est bridée — voir `SEEK_PREFETCH_CHUNKS`. */
   private focusUntil = 0;
@@ -675,12 +769,15 @@ export class HttpByteSource implements ByteSource {
    * retour du réseau comprises (`fetchWithRetries`). `silentFrom` : le début de la demande restée
    * sans octet — posé quand une demande commence, effacé par un morceau arrivé ou par une demande
    * qui finit sans échec réseau, **gardé** par une demande qui échoue, si bien qu'un serveur qui
-   * refuse aussitôt (essais de 2 s séparés de quelques secondes) reste un silence qui dure.
+   * refuse aussitôt (essais de 2 s séparés de quelques secondes) reste un silence qui dure. Gardé
+   * `FAILED_DEMAND_LINGERS_MS` au plus : au-delà, c'est qu'on n'a rien demandé.
    * `silenceFloor` : un retour au premier plan ou `online` — le silence repart de là. En `Date.now()` :
    * des durées de quelques dizaines de secondes, et l'horloge que les minuteurs simulés savent avancer.
    */
   private demand = 0;
   private silentFrom: number | null = null;
+  /** La fin de la dernière demande perdue — voir `FAILED_DEMAND_LINGERS_MS`. */
+  private lastFailedAt = -Infinity;
   private silenceFloor = 0;
   private readonly onOnline = () => {
     this.silenceFloor = Date.now();
@@ -728,6 +825,9 @@ export class HttpByteSource implements ByteSource {
       source.disk = disk ?? null;
       source.chunks = inherited.chunks;
       source.reserve = inherited.reserve;
+      // Lus par la source d'avant : l'en-tête analysé, gardé ailleurs, peut en venir.
+      source.fromDevice = inherited.fromDevice;
+      source.deviceRead = inherited.fromDevice.size > 0;
       // La zone autour de la tête aussi : c'est elle que la reconstruction relit d'abord, et ses
       // premiers téléchargements l'auraient chassée avant que le lecteur ne la redésigne.
       source.kept = inherited.kept;
@@ -803,6 +903,10 @@ export class HttpByteSource implements ByteSource {
     let retrying = false;
     // Une demande au réseau de plus — voir `networkSilentMs`.
     this.demand += 1;
+    // Le silence laissé par un échec ne vaut que pour l'essai qui le suit de près (24/12/2026) : une
+    // lecture en avance ratée juste avant une pause faisait compter toute la pause, et le premier saut
+    // d'après passait pour une coupure de deux minutes.
+    if (this.demand === 1 && Date.now() - this.lastFailedAt > FAILED_DEMAND_LINGERS_MS) this.silentFrom = null;
     this.silentFrom ??= Date.now();
     let networkFailed = false;
     try {
@@ -817,6 +921,7 @@ export class HttpByteSource implements ByteSource {
       throw error;
     } finally {
       this.demand -= 1;
+      if (networkFailed) this.lastFailedAt = Date.now();
       if (this.demand === 0 && !networkFailed) this.silentFrom = null;
       if (retrying) noteFetchSettled();
     }
@@ -839,6 +944,8 @@ export class HttpByteSource implements ByteSource {
     let last: unknown;
     // L'échéance du premier octet, une fois par morceau (saut ou retour au premier plan).
     let deadlineUsed = false;
+    // Chaque tentative a-t-elle reçu « ce fichier n'existe pas » ? Une seule autre issue, et c'est le réseau.
+    let gone = true;
     for (let attempt = 0; attempt < FETCH_ATTEMPTS; attempt++) {
       if (attempt > 0) {
         /**
@@ -879,7 +986,8 @@ export class HttpByteSource implements ByteSource {
       const armOnWake = () => armDeadline("au retour au premier plan");
       this.silentAttempts.add(armOnWake);
       // Suivie si une ouverture du lecteur natif est en cours — voir `meterOpeningRequest`.
-      const metered = meterOpeningRequest();
+      const metered = meterOpeningRequest(end - start + 1);
+      let arriving: Arriving | null = null;
       try {
         // Le lien bridé que l'hôte peut fournir (`LinkShaper`, host.ts) — absent partout ailleurs que
         // sur un banc : sans lui, aucune de ces deux branches n'est prise.
@@ -918,6 +1026,7 @@ export class HttpByteSource implements ByteSource {
         if (res.status === 416) throw new Error("La plage demandée est hors du fichier (statut 416).");
         if (res.status !== 206) {
           noteRangeRefused(res.status);
+          if (res.status === 404 || res.status === 410) throw new FileGone(res.status);
           throw new Error(`Le serveur a refusé la plage demandée (statut ${res.status}).`);
         }
         this.checkTotal(res);
@@ -928,8 +1037,10 @@ export class HttpByteSource implements ByteSource {
         // (`readCounted`) mesurait aussi le morceau en cours, mais changeait la réception des octets
         // de toutes les ouvertures, Safari compris, pour la précision d'un verdict que les morceaux
         // finis donnent déjà — gardée prête, non branchée (12/10/2026).
-        const bytes = new Uint8Array(await res.arrayBuffer());
-        if (shaper) await shaper.transfer(bytes.byteLength, headersAt, attemptControl.signal);
+        // Sauf pour la bascule fluide, une fois le film ouvert — voir `countArrivals`.
+        arriving = this.countArrivals ? diagArriving(sentAt, headersAt) : null;
+        const bytes = arriving && !shaper ? await readCounted(res, arriving) : new Uint8Array(await res.arrayBuffer());
+        if (shaper) await shaper.transfer(bytes.byteLength, headersAt, attemptControl.signal, arriving?.received);
         /**
          * Un corps plus court que la plage que la réponse annonce : une réponse coupée qui s'est
          * terminée « proprement » (13/10/2026). Rendu tel quel, le cache le refusait (mauvaise
@@ -948,9 +1059,12 @@ export class HttpByteSource implements ByteSource {
         this.silentFrom = this.demand > 1 ? Date.now() : null;
         const endAt = performance.now();
         this.note(sentAt, headersAt, endAt, bytes.byteLength, res);
+        // Depuis les en-têtes : un disque qui met une seconde et demie à répondre n'est pas un lien lent.
+        if (bytes.byteLength >= WARY_PIECE) this.shownBps = (bytes.byteLength * 8000) / Math.max(1, endAt - headersAt);
         // Toutes les requêtes, pas seulement celles d'un saut : le débit en pleine lecture — voir
         // playbackDiagnosis.ts.
-        diagRequest(sentAt, headersAt, endAt, bytes.byteLength, serverTimingApp(res.headers?.get?.("Server-Timing") ?? null));
+        arriving?.end(true);
+        diagRequest(sentAt, headersAt, endAt, bytes.byteLength, serverTimingApp(res.headers?.get?.("Server-Timing") ?? null), arriving?.parts);
         return bytes;
       } catch (error) {
         // Cancelled by the player itself, and a server that ignores ranges: neither improves by
@@ -961,6 +1075,7 @@ export class HttpByteSource implements ByteSource {
         if (error instanceof Error && (error.message.includes("statut 200") || error.message.includes("statut 416"))) throw error;
         if (error instanceof SessionEnded) throw error;
         last = error;
+        gone &&= error instanceof FileGone;
         diagRequestFailed();
         // Une autre tentative suit : « Connexion perdue ou instable… » (§78), jusqu'à ce que ce morceau
         // arrive, soit abandonné, ou laisse la place à l'écran « connexion perdue ». Pas pour la plage
@@ -971,11 +1086,16 @@ export class HttpByteSource implements ByteSource {
         else if (attempt === 0) trace(`réseau : plage ${start}-${end} refusée, nouvelle tentative`);
       } finally {
         metered?.end();
+        arriving?.end(false);
         if (firstByteTimer !== null) clearTimeout(firstByteTimer);
         this.silentAttempts.delete(armOnWake);
         own.removeEventListener("abort", forward);
       }
     }
+    // Le serveur répond, et répond quatre fois que le fichier n'est plus là : remplacé ou supprimé pendant
+    // la lecture (24/12/2026). Pris pour une coupure, le lecteur se reconstruisait sans fin sous
+    // « Connexion perdue », sur une connexion qui marche. Tel quel, l'hôte passe au lecteur ordinaire.
+    if (gone && last instanceof FileGone) throw last;
     throw new NetworkUnavailable(
       last instanceof Error ? `Plage inaccessible : ${last.message}` : "Plage inaccessible."
     );
@@ -1007,8 +1127,9 @@ export class HttpByteSource implements ByteSource {
     const promise = this.fromDiskOrNetwork(index, start, end, own.signal)
       .then((bytes) => {
         // Demandé avant que `checkTotal` ne corrige la taille, un morceau de fin peut avoir été
-        // coupé au mauvais endroit : servi à la lecture qui l'attendait, mais pas gardé.
-        if (bytes.byteLength === this.expectedLength(index)) {
+        // coupé au mauvais endroit : servi à la lecture qui l'attendait, mais pas gardé. Ni celui que
+        // l'appareil rendait à cet instant, qui est de l'ancien fichier : la réouverture en héritait.
+        if (bytes.byteLength === this.expectedLength(index) && !(this.deviceStale && this.deviceBuffers.has(bytes))) {
           this.chunks.set(index, bytes);
           this.evict();
         }
@@ -1018,7 +1139,10 @@ export class HttpByteSource implements ByteSource {
         // Seulement si l'entrée est encore la sienne : un morceau abandonné puis redemandé a déjà
         // une promesse neuve à cette place, et l'effacer en lancerait une troisième au prochain
         // appel — ou ferait croire à la lecture en avance que rien n'est en route.
-        if (this.inflight.get(index) === promise) this.inflight.delete(index);
+        if (this.inflight.get(index) === promise) {
+          this.inflight.delete(index);
+          this.unasked.delete(index);
+        }
         if (this.inflightControllers.get(index) === own) this.inflightControllers.delete(index);
       });
 
@@ -1040,6 +1164,10 @@ export class HttpByteSource implements ByteSource {
         // dire que ce n'est plus le même fichier.
         if (bytes && bytes.byteLength === this.expectedLength(index) && disk.has(index)) {
           this.deviceBytes += bytes.byteLength;
+          if (!this.totalChecked) {
+            this.fromDevice.add(index);
+            this.deviceBuffers.add(bytes);
+          }
           return bytes;
         }
       } catch {
@@ -1050,7 +1178,31 @@ export class HttpByteSource implements ByteSource {
       // écouteur `abort`, la requête n'était jamais annulée (chasse du 18/11/2026).
       if (own.aborted || this.controller.signal.aborted) throw new ReadAbandoned();
     }
-    return this.fetchWithRetries(start, end, own);
+    return this.wary ? this.fetchWarily(start, end, own) : this.fetchWithRetries(start, end, own);
+  }
+
+  /** L'ouverture attend sa première image, et ce que la dernière réponse a montré du lien — voir `WARY_PIECE`. */
+  private wary = false;
+  private shownBps: number | null = null;
+
+  /** Rien de plus qu'un morceau en file tant que le lien n'a rien montré, jusqu'à la première image (`seekSettled`). */
+  openWarily(): void {
+    this.wary = true;
+  }
+
+  private async fetchWarily(start: number, end: number, own: AbortSignal): Promise<Uint8Array> {
+    const out = new Uint8Array(end - start + 1);
+    for (let at = start; at <= end; ) {
+      const slow = this.wary && (this.shownBps ?? 0) < WARY_WHOLE_BPS;
+      const last = slow ? Math.min(at + WARY_PIECE - 1, end) : end;
+      const bytes = await this.fetchWithRetries(at, last, own);
+      // Un fichier plus court que prévu (`checkTotal`) : rendu tel quel, comme une plage entière.
+      if (bytes.byteLength < last - at + 1) return out.slice(0, at - start + bytes.byteLength);
+      if (at === start && last === end) return bytes;
+      out.set(bytes, at - start);
+      at = last + 1;
+    }
+    return out;
   }
 
   /**
@@ -1089,15 +1241,35 @@ export class HttpByteSource implements ByteSource {
     this.readaheadHeld = held;
   }
 
+  /** Les morceaux demandés par la lecture en avance que personne n'attend encore. */
+  private readonly unasked = new Set<number>();
+
+  /** Coupe la lecture en avance déjà partie : sur un lien lent, elle tient le lien que la version allégée attend. */
+  dropReadahead(): void {
+    for (const index of this.unasked) {
+      this.inflightControllers.get(index)?.abort();
+      this.inflightControllers.delete(index);
+      this.inflight.delete(index);
+    }
+    this.unasked.clear();
+  }
+
+  /** Cette plage et rien de plus, sans la garder — voir `ThriftySource`. */
+  readExactly(start: number, end: number): Promise<Uint8Array> {
+    return this.fetchWithRetries(start, end, this.controller.signal);
+  }
+
   private prefetchAfter(index: number): void {
     if (this.controller.signal.aborted || !this.readahead || this.readaheadHeld) return;
-    const depth = performance.now() < this.focusUntil ? SEEK_PREFETCH_CHUNKS : PREFETCH_CHUNKS;
+    let depth = performance.now() < this.focusUntil ? SEEK_PREFETCH_CHUNKS : PREFETCH_CHUNKS;
+    if (this.wary && (this.shownBps ?? 0) < WARY_AHEAD_BPS) depth = this.shownBps === null ? 0 : 1;
     for (let ahead = 1; ahead <= depth; ahead++) {
       const next = index + ahead;
       if (next * CHUNK_SIZE >= this.size) return;
       // Un morceau que la réserve d'avance a déjà en route n'est pas demandé une seconde fois : elle
       // le livre dans quelques instants, et la lecture en avance n'est jamais pressée.
       if (this.chunks.has(next) || this.inflight.has(next) || this.reserve.has(next) || this.reserveInflight.has(next)) continue;
+      this.unasked.add(next);
       void this.fetchChunk(next).catch(() => {
         // A failed read-ahead is not an error: the real read will try again and report properly.
       });
@@ -1219,8 +1391,24 @@ export class HttpByteSource implements ByteSource {
   get seekFocused(): boolean {
     return performance.now() < this.focusUntil;
   }
+  /**
+   * Cette source ne rendra plus rien : elle est à rouvrir. Demandé à elle plutôt qu'à l'erreur reçue, que
+   * l'ouverture du remultiplexeur ou d'un décodeur rend sous un autre nom (« décodeur AAC non chargé »).
+   */
+  get fileReplaced(): boolean {
+    return this.replaced;
+  }
+  /** Des octets vont être rendus : jamais ceux du nouveau fichier à qui a lu l'ancien (`FileReplaced`). */
+  private assertSameFile(firstChunk: number, chunks: Uint8Array[]): void {
+    if (this.deviceStale && chunks.some((bytes) => this.deviceBuffers.has(bytes))) this.replaced = true;
+    if (this.replaced) throw new FileReplaced();
+    if (this.deviceRead || this.fromDevice.size === 0) return;
+    if (chunks.some((_, i) => this.fromDevice.has(firstChunk + i))) this.deviceRead = true;
+  }
+
   private async readBytes(offset: number, length: number): Promise<Uint8Array> {
     if (this.controller.signal.aborted) throw closedSource();
+    if (this.replaced) throw new FileReplaced();
     const start = Math.max(0, Math.min(offset, this.size));
     const end = Math.max(start, Math.min(offset + length, this.size));
     if (end === start) return new Uint8Array(0);
@@ -1229,9 +1417,11 @@ export class HttpByteSource implements ByteSource {
     const lastChunk = Math.floor((end - 1) / CHUNK_SIZE);
 
     this.lastDemanded = lastChunk;
+    for (let index = firstChunk; index <= lastChunk; index++) this.unasked.delete(index);
     // Fast path: the whole read sits inside one chunk, so it's a view, not a copy.
     if (firstChunk === lastChunk) {
       const chunk = await this.fetchChunk(firstChunk);
+      this.assertSameFile(firstChunk, [chunk]);
       this.prefetchAfter(firstChunk);
       const from = start - firstChunk * CHUNK_SIZE;
       return chunk.subarray(from, from + (end - start));
@@ -1242,6 +1432,7 @@ export class HttpByteSource implements ByteSource {
     const pending: Promise<Uint8Array>[] = [];
     for (let index = firstChunk; index <= lastChunk; index++) pending.push(this.fetchChunk(index));
     const fetched = await Promise.all(pending);
+    this.assertSameFile(firstChunk, fetched);
 
     const out = new Uint8Array(end - start);
     let written = 0;
@@ -1301,6 +1492,11 @@ export class HttpByteSource implements ByteSource {
    * octets, avant que le démultiplexeur ait lu quoi que ce soit, et c'est lui qu'on garde. Les
    * morceaux déjà reçus que la nouvelle taille rend faux (un morceau de fin coupé trop tôt) sont
    * oubliés. Tracé, parce qu'un écart dit que la description était périmée. Ne lève jamais.
+   *
+   * Et ceux de l'appareil avec eux, quelle que soit leur longueur, sur un écart de taille ou de date
+   * (24/12/2026) : tout morceau de 1 Mio de l'ancien fichier a la bonne, il restait en mémoire, et la
+   * reconstruction relisait l'en-tête du fichier disparu. Si une lecture en a déjà rendu un, cette
+   * source ne rend plus rien (`FileReplaced`).
    */
   private checkTotal(res: Response): void {
     if (this.totalChecked) return;
@@ -1312,17 +1508,27 @@ export class HttpByteSource implements ByteSource {
       this.lastModified = res.headers?.get?.("Last-Modified") ?? null;
       // La première parole du serveur sur ce fichier : les morceaux gardés sur l'appareil ne
       // valent que s'ils sont du même.
+      let sameFile = total === this.total;
       try {
-        this.disk?.verify(total, this.lastModified);
+        if (this.disk?.verify(total, this.lastModified) === false) sameFile = false;
       } catch {
         /* une vérification n'est pas une lecture */
       }
-      if (total === this.total) return;
-      trace(`réseau : le serveur annonce ${total} octets, la source était ouverte sur ${this.total} — taille corrigée`);
+      const fromDevice = this.fromDevice;
+      this.fromDevice = new Set();
+      if (sameFile) return;
+      if (total !== this.total) trace(`réseau : le serveur annonce ${total} octets, la source était ouverte sur ${this.total} — taille corrigée`);
       this.total = total;
       for (const [index, bytes] of this.chunks) {
         if (bytes.byteLength !== this.expectedLength(index)) this.chunks.delete(index);
       }
+      for (const index of fromDevice) {
+        this.chunks.delete(index);
+        this.reserve.delete(index);
+      }
+      this.deviceStale = true;
+      this.replaced = this.deviceRead;
+      if (this.replaced) trace("réseau : ce fichier a remplacé celui dont l'appareil gardait le début — source à rouvrir");
       this.sizeCorrected = true;
       this.onSizeCorrected?.();
     } catch {
@@ -1366,7 +1572,8 @@ export class HttpByteSource implements ByteSource {
   }
 
   seekSettled(): void {
-    if (this.focusUntil === 0) return;
+    if (this.focusUntil === 0 && !this.wary) return;
+    this.wary = false;
     this.focusUntil = 0;
     if (this.lastDemanded >= 0) this.prefetchAfter(this.lastDemanded);
   }
@@ -1430,8 +1637,9 @@ export class HttpByteSource implements ByteSource {
     if (this.controller.signal.aborted) return;
     const chunks = this.chunks;
     const size = this.size;
+    const fromDevice = this.fromDevice;
     this.close(false);
-    leavePrepared(key, size, chunks);
+    leavePrepared(key, size, chunks, fromDevice);
   }
 
   /**
@@ -1453,7 +1661,7 @@ export class HttpByteSource implements ByteSource {
     this.inflightControllers.clear();
     // Les morceaux arrivés entiers restent valables pour ce fichier : laissés à la source qui le
     // rouvrira, s'il y en a une bientôt. Les requêtes en cours, elles, meurent avec celle-ci.
-    if (leaveForNext) leaveHandover(this.url, this.size, this.chunks, this.kept, this.reserve);
+    if (leaveForNext) leaveHandover(this.url, { size: this.size, chunks: this.chunks, kept: this.kept, reserve: this.reserve, fromDevice: this.fromDevice });
     this.chunks = new Map();
     this.reserve = new Map();
     this.reserveInflight.clear();

@@ -88,7 +88,7 @@ function elUnknownSize(id: number, payload: Uint8Array): Uint8Array {
   return concat(idBytes(id), new Uint8Array([0xff]), payload);
 }
 
-function buildFile(options: { unknownSizeClusters?: boolean; cueShift?: number; linkedSeekHead?: boolean; codecPrivate?: Uint8Array; cue1Raw?: Uint8Array } = {}): Uint8Array {
+function buildFile(options: { video?: Uint8Array; unknownSizeClusters?: boolean; cueShift?: number; linkedSeekHead?: boolean; codecPrivate?: Uint8Array; cue1Raw?: Uint8Array } = {}): Uint8Array {
   const cluster = options.unknownSizeClusters ? elUnknownSize : el;
   const ebmlHeader = el(0x1a45dfa3, el(0x4286, uint(1)));
 
@@ -108,6 +108,7 @@ function buildFile(options: { unknownSizeClusters?: boolean; cueShift?: number; 
       el(0xe0, concat(
         el(0xb0, uint(1920, 2)),
         el(0xba, uint(1080, 2)),
+        options.video ?? new Uint8Array(0),
         el(0x55b0, concat(el(0x55ba, uint(16)), el(0x55bb, uint(9)), el(0x55b2, uint(10))))
       ))
     )
@@ -350,7 +351,54 @@ describe("un SeekHead qui renvoie à un autre en fin de fichier", () => {
   });
 });
 
+describe("la taille d'affichage (24/12/2026)", () => {
+  const display = concat(el(0x54b0, uint(2560, 2)), el(0x54ba, uint(1080, 2)));
+  const read = async (video: Uint8Array) => (await parseMatroska(new MemoryByteSource(buildFile({ video })))).tracks[0].video!;
+
+  it("est gardée quand elle dit le rapport des pixels", async () => {
+    expect(await read(display)).toMatchObject({ displayWidth: 2560, displayHeight: 1080 });
+    // Un rapport d'image (3), des marges nulles : elle vaut toujours.
+    expect(await read(concat(display, el(0x54b2, uint(3)), el(0x54bb, uint(0))))).toMatchObject({ displayWidth: 2560 });
+  });
+
+  it("est oubliée quand elle est « inconnue », ou celle d'une image à recadrer", async () => {
+    for (const misleading of [el(0x54b2, uint(4)), el(0x54bb, uint(140, 2)), el(0x54dd, uint(8))]) {
+      expect((await read(concat(display, misleading))).displayWidth).toBeUndefined();
+    }
+  });
+});
+
 describe("SampleReader", () => {
+  it("une lecture coupée au milieu d'une grappe reprend sans rien rendre deux fois (24/12/2026)", async () => {
+    const bytes = buildFile();
+    const inner = new MemoryByteSource(bytes);
+    const file = await parseMatroska(inner);
+    const whole = [];
+    const reference = new SampleReader(inner, file, file.firstClusterOffset!);
+    for (let s = await reference.next(); s; s = await reference.next()) whole.push([s.trackNumber, s.timestampUs]);
+    // Chaque lecture de la source échoue une fois, l'une après l'autre.
+    for (let failing = 1; failing < 40; failing++) {
+      let reads = 0;
+      const source = {
+        size: inner.size,
+        read: async (offset: number, length: number) => {
+          if (++reads === failing) throw new Error("coupure");
+          return inner.read(offset, length);
+        },
+        close: () => {},
+      };
+      const reader = new SampleReader(source, file, file.firstClusterOffset!);
+      const seen = [];
+      for (;;) {
+        const s = await reader.next().catch(() => "coupure" as const);
+        if (s === "coupure") continue;
+        if (!s) break;
+        seen.push([s.trackNumber, s.timestampUs]);
+      }
+      expect(seen).toEqual(whole);
+    }
+  });
+
   it("walks clusters in order, with timestamps scaled to microseconds", async () => {
     const source = new MemoryByteSource(buildFile());
     const file = await parseMatroska(source);
@@ -618,5 +666,39 @@ describe("en-tête retiré des trames (ContentCompression, « header removal »)
 
   it("ignore un en-tête démesuré : sa taille vient du fichier", async () => {
     expect(await framesOf(fileWith(encoding({ algo: 3, settings: new Uint8Array(17) })))).toEqual(UNTOUCHED);
+  });
+});
+
+/**
+ * `FlagDefault` absent vaut 1 (24/12/2026) : ffmpeg ne l'écrit que pour dire 0. Pour les sous-titres,
+ * seulement quand une piste de sous-titres du fichier l'écrit — voir `settleDefaultFlags`.
+ */
+describe("le drapeau « par défaut » absent", () => {
+  const defaults = async (...tracks: [type: number, flag: number | null][]): Promise<boolean[]> => {
+    const entries = tracks.map(([type, flag], i) =>
+      el(0xae, concat(el(0xd7, uint(i + 1)), el(0x83, uint(type)), el(0x86, new TextEncoder().encode("X_TEST")), flag === null ? new Uint8Array(0) : el(0x88, uint(flag))))
+    );
+    const bytes = concat(
+      el(0x1a45dfa3, el(0x4286, uint(1))),
+      el(0x18538067, concat(
+        el(0x1549a966, el(0x2ad7b1, uint(1_000_000, 4))),
+        el(0x1654ae6b, concat(...entries)),
+        el(0x1f43b675, concat(el(0xe7, uint(0)), simpleBlock(1, 0, true, new Uint8Array([7]))))
+      ))
+    );
+    return (await parseMatroska(new MemoryByteSource(bytes))).tracks.map((t) => t.isDefault);
+  };
+
+  it("désigne la VO d'un fichier qui dit 0 sur la VF", async () => {
+    expect(await defaults([1, null], [2, 0], [2, null])).toEqual([true, false, true]);
+  });
+
+  it("vaut pour les sous-titres d'un fichier qui se sert du drapeau, pas pour les autres", async () => {
+    expect(await defaults([1, null], [17, 0], [17, null])).toEqual([true, false, true]);
+    expect(await defaults([1, null], [17, null], [17, null])).toEqual([true, false, false]);
+  });
+
+  it("croit toujours ce qui est écrit", async () => {
+    expect(await defaults([1, 1], [2, 0], [2, 1])).toEqual([true, false, true]);
   });
 });

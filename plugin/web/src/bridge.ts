@@ -18,12 +18,16 @@
 // visée (voir docs/jellyfin-web-bridge.md). Chaque hypothèse est vérifiée à l'exécution, et quand l'une
 // tombe le pont se retire en le disant dans la console — jellyfin-web lit alors comme sans lui.
 import type * as LumenCore from "../../../lumen-core/src/index";
+import { moveTo, positionOf, reopenAt } from "./clock";
 import { PlaybackRecorder, transcodeReasonsOf } from "./journal";
+import { lighterStats, negotiateLight, SoundTooHeavy } from "./lighter";
+import { LinkReturn, aheadOf, playsQuietly, startingBps } from "./linkReturn";
 import { PLUGIN_NAME, audioTrackFor, eligible, lumenProfile, streamAddress, televisionClient, type JellyfinItem, type JellyfinMediaSource } from "./rules";
 
 type Core = typeof LumenCore;
 type Probe = Awaited<ReturnType<Core["probePlaybackPath"]>>;
 type Playback = Awaited<ReturnType<Probe["start"]>>;
+type Fluid = InstanceType<Core["FluidSwitch"]>;
 
 interface Config {
   /** Faux : le pont s'inscrit mais ne lit rien — jellyfin-web lit seul. */
@@ -32,6 +36,8 @@ interface Config {
   base: string;
   /** Le nom du code livré, pour ce que le moteur retient d'un navigateur. */
   build: string;
+  /** Les bancs seulement : `window.Lumen.leaveForLink`, pour rendre la main comme sur un lien trop faible. */
+  bench?: boolean;
 }
 
 /** Ce que jellyfin-web donne à un plugin chargé par `window`. Seul ce qui sert ici est décrit. */
@@ -42,6 +48,10 @@ interface Deps {
     play?: (options: { startPositionTicks?: number }) => unknown;
     getPlaylist?: () => Promise<JellyfinItem[]>;
     getCurrentPlaylistIndex?: () => number;
+    getMaxStreamingBitrate?: (player: object) => number;
+    getAudioStreamIndex?: (player: object) => number | null | undefined;
+    setAudioStreamIndex?: (index: number | null | undefined, player: object) => void;
+    playMethod?: (player: object) => string | null;
   };
   ServerConnections: {
     getApiClient(serverId?: string): { accessToken(): string; serverAddress(): string; getCurrentUserId(): string; getItem?(userId: string, itemId: string): Promise<JellyfinItem> };
@@ -57,6 +67,19 @@ interface StreamInfo {
   playerStartPositionTicks?: number;
   item?: JellyfinItem;
   mediaSource?: JellyfinMediaSource;
+}
+
+/** Un film que jellyfin-web lit parce que le lien ne portait plus le fichier — voir `leaveForLink`. */
+interface Away {
+  item: JellyfinItem;
+  source: JellyfinMediaSource;
+  /** Le plafond en vigueur quand Lumen lisait : le réglage du spectateur, ou ce que jellyfin-web avait mesuré. */
+  before: number;
+  /** Le débit demandé pour la suite. */
+  bps: number;
+  timer: ReturnType<typeof setInterval> | null;
+  /** L'ordre du retour est parti, le flux de Lumen est attendu. */
+  going: boolean;
 }
 
 /** Ce que Lumen a répondu pour un élément : il le porte (et ses pistes son), ou non (et pourquoi). */
@@ -101,6 +124,10 @@ interface State {
   /** Le lecteur de jellyfin-web est-il adopté ? `null` : pas encore essayé ; faux : impossible, dit une fois. */
   adopted: boolean | null;
   playback: Playback | null;
+  /** La version allégée de secours pour un lien qui faiblit, quand le réglage du plugin la permet. */
+  fluid: Fluid | null;
+  /** Arrête la mesure du lien que cette lecture a ouverte. */
+  endMeasure: (() => void) | null;
   /** Compte les ouvertures : une ouverture dépassée par la suivante se défait sans rien toucher. */
   opening: number;
   verdicts: Map<string, Verdict>;
@@ -138,7 +165,7 @@ interface State {
   /** Ce que Lumen lit en ce moment, gardé pour pouvoir le rouvrir — voir `rebuild`. */
   current: { element: HTMLVideoElement; options: StreamInfo } | null;
   /** Les reconstructions récentes : leur instant et leur position, pour en borner le nombre. */
-  rebuilds: { at: number; seconds: number }[];
+  rebuilds: { at: number; seconds: number; why: string }[];
   /** Une reconstruction est en cours : la position où elle rouvre, que le lecteur rend en attendant. */
   rebuilding: number | null;
   /** Le nombre de réouvertures lancées : chacune ne rend l'état que si elle est encore la dernière. */
@@ -156,6 +183,10 @@ interface State {
   wasPaused: boolean;
   /** La main a déjà été rendue à jellyfin-web pour ce flux : deux pannes ne font pas deux renégociations. */
   handedOver: boolean;
+  away: Away | null;
+  linkReturn: LinkReturn;
+  /** Le temps d'un ordre de retour : la position que jellyfin-web doit relire. */
+  returnAt: number | null;
   /** Ce que la lecture en cours fait d'une plage que le serveur refuse — voir `open`. */
   onRangeRefused: ((status: number) => void) | null;
 }
@@ -193,14 +224,19 @@ const CHECK_TIMEOUT_MS = 8_000;
 // --- le moteur, chargé à la première vérification -------------------------------------------------
 
 let core: Promise<Core> | null = null;
+/** Le même, une fois là : pour qui ne peut pas attendre. */
+let loadedCore: Core | null = null;
 
 function loadCore(): Promise<Core> {
   // Une adresse calculée : rien à résoudre à la construction, le moteur reste un module à part, servi
   // à côté de ce script avec son worker et ses décodeurs.
-  core ??= (import(/* @vite-ignore */ new URL("lumen-core.js", config.base).href) as Promise<Core>).catch((error) => {
-    core = null;
-    throw error;
-  });
+  core ??= (import(/* @vite-ignore */ new URL("lumen-core.js", config.base).href) as Promise<Core>).then(
+    (engine) => (loadedCore = engine),
+    (error) => {
+      core = null;
+      throw error;
+    }
+  );
   return core;
 }
 
@@ -341,7 +377,7 @@ class LumenPlayer {
   isLocalPlayer = true;
 
   constructor(deps: Deps) {
-    const state: State = { deps, standby: null, order: null, adopted: null, playback: null, opening: 0, verdicts: new Map(), settings: new Map(), recorder: null, recorderServerId: undefined, askedAt: null, element: null, busy: 0, seekTarget: null, steps: {}, stepsFrom: 0, offered: null, current: null, rebuilds: [], rebuilding: null, reopens: 0, pceRetried: false, seekAfterRebuild: null, lastPosition: 0, wasPaused: false, handedOver: false, onRangeRefused: null };
+    const state: State = { deps, standby: null, order: null, adopted: null, playback: null, fluid: null, endMeasure: null, opening: 0, verdicts: new Map(), settings: new Map(), recorder: null, recorderServerId: undefined, askedAt: null, element: null, busy: 0, seekTarget: null, steps: {}, stepsFrom: 0, offered: null, current: null, rebuilds: [], rebuilding: null, reopens: 0, pceRetried: false, seekAfterRebuild: null, lastPosition: 0, wasPaused: false, handedOver: false, away: null, linkReturn: new LinkReturn(), returnAt: null, onRangeRefused: null };
     states.set(this, state);
     instance = this;
     // Dès la construction, et non à l'adoption du lecteur de jellyfin-web : celle-ci n'arrive qu'à la
@@ -570,7 +606,9 @@ function lumenPrototype(base: Adopted): object {
       // `verdict` et non `verdict.ok` : un fichier accepté d'avance puis refusé pendant la négociation
       // (voir `check`) passe aussi par ici, pour que son ouverture échoue — plus bas — au lieu d'être
       // confiée telle quelle au lecteur de jellyfin-web.
-      if (!config.enabled || options.playMethod !== "DirectPlay" || !verdict || !options.mediaSource?.Id || !options.item?.Id || state.offered !== options.item.Id) {
+      const mine = config.enabled && options.playMethod === "DirectPlay" && !!verdict && state.offered === options.item?.Id;
+      settleAway(this, options, mine);
+      if (!mine || !verdict || !options.mediaSource?.Id || !options.item?.Id) {
         return base.setCurrentSrc.call(this, element, options);
       }
       const self = this;
@@ -611,6 +649,7 @@ function lumenPrototype(base: Adopted): object {
       const state = states.get(this)!;
       const playback = state.playback;
       const seeking = ms !== undefined && ms !== null;
+      if (!seeking && state.returnAt !== null) return state.returnAt * 1000;
       if (seeking) timeSeek(state);
       if (state.rebuilding !== null) {
         // Pendant une reconstruction, il n'y a pas de moteur à qui parler : le saut attend qu'elle
@@ -620,27 +659,10 @@ function lumenPrototype(base: Adopted): object {
       }
       if (!playback) return base.currentTime.call(this, ms);
       if (seeking) {
-        const seconds = ms / 1000;
-        const element = state.element;
-        // Une cible déjà chargée : poser la tête suffit, et le moteur sert ce geste sans rien relire
-        // (`onSeeking`, chemin « mémoire » — c'est par là que passent les commandes de Laterna). Son
-        // `seek()`, lui, vide les tampons et recharge, même pour dix secondes déjà là. Seulement hors
-        // d'un saut en cours : celui-ci va vider les tampons, et le dernier geste doit l'emporter.
-        if (element && !playback.seekPending && !element.seeking && loadedAt(element, seconds)) {
-          state.seekTarget = null;
-          element.currentTime = seconds;
-        } else {
-          state.seekTarget = seconds;
-          void playback.seek(seconds);
-        }
+        moveTo(state, playback, state.element, ms / 1000);
         return undefined;
       }
-      // Le moteur dit quand le saut est fini : il peut avoir posé la tête ailleurs que sur la cible.
-      if (state.seekTarget !== null && !playback.seekPending) state.seekTarget = null;
-      // Une source perdue a pu remettre l'horloge de l'élément à zéro : jellyfin-web, à qui la main
-      // est rendue, reprendrait alors au début (constaté au banc : 602 s au lieu de 619 s).
-      const position = playback.lost && playback.position === 0 ? state.lastPosition : playback.position;
-      return (state.seekTarget ?? position) * 1000;
+      return positionOf(state, playback) * 1000;
     },
 
     /**
@@ -667,16 +689,21 @@ function lumenPrototype(base: Adopted): object {
 
     /**
      * Les statistiques du panneau « Playback Info » : celles de jellyfin-web, et quand Lumen lit, ce que
-     * le moteur fait du fichier — c'est là qu'on vérifie d'un coup d'œil qui lit, et comment.
+     * le moteur fait du fichier — c'est là qu'on vérifie d'un coup d'œil qui lit, et comment. Pendant une version
+     * allégée, les lignes du fichier le disent : elles annonçaient la 4K d'un film montré en 720p.
      */
     async getStats(this: LumenPlayer) {
       const stats = (await base.getStats?.call(this)) ?? {};
-      const diagnostics = states.get(this)!.playback?.diagnostics;
+      const { playback, fluid } = states.get(this)!;
+      const diagnostics = playback?.diagnostics;
       if (!diagnostics) return stats;
+      const live = fluid?.live() ?? null;
+      const lighter = live?.shown != null;
       const lines = [
-        ["Video", diagnostics["Vidéo"]],
-        ["Audio", diagnostics["Audio"]?.replace(/ canaux?$/, " ch")],
-        ["Audio handling", englishAudio(diagnostics["Traitement audio"])],
+        ...(live ? lighterStats(live) : []),
+        [lighter ? "Original video" : "Video", diagnostics["Vidéo"]],
+        [lighter ? "Original audio" : "Audio", diagnostics["Audio"]?.replace(/ canaux?$/, " ch")],
+        ["Audio handling", lighter ? undefined : englishAudio(diagnostics["Traitement audio"])],
         ["Buffered ahead", diagnostics["Avance sur la tête"]],
       ].filter((line): line is [string, string] => !!line[1]);
       return { ...stats, categories: [...(stats.categories ?? []), { type: "lumen", name: "Lumen", stats: lines.map(([label, value]) => ({ label, value })) }] };
@@ -685,6 +712,7 @@ function lumenPrototype(base: Adopted): object {
     stop(this: LumenPlayer, destroyPlayer?: boolean): Promise<void> {
       releasePlaybackAudio();
       flush(states.get(this)!);
+      forgetAway(this);
       close(states.get(this)!);
       dropStandby(states.get(this)!);
       return base.stop.call(this, destroyPlayer);
@@ -693,6 +721,7 @@ function lumenPrototype(base: Adopted): object {
     destroy(this: LumenPlayer): void {
       releasePlaybackAudio();
       flush(states.get(this)!);
+      forgetAway(this);
       close(states.get(this)!);
       dropStandby(states.get(this)!);
       base.destroy.call(this);
@@ -755,6 +784,14 @@ function close(state: State, rebuilding = false): void {
   // Une ouverture abandonnée ne laisse pas l'image cachée à qui reprend l'élément (jellyfin-web, au repli).
   if (state.element) releasePicture(state.element);
   const playback = state.playback;
+  // Avant le lecteur : elle arrête ses encodages sur le serveur, et ne regarde plus un lecteur fermé.
+  if (state.fluid) {
+    state.recorder?.fluid(state.fluid.fields().fluid);
+    state.fluid.close();
+    state.endMeasure?.();
+    state.endMeasure = null;
+  }
+  state.fluid = null;
   state.playback = null;
   state.seekTarget = null;
   try {
@@ -789,8 +826,9 @@ function settingsOf(state: State, api: ReturnType<Deps["ServerConnections"]["get
       .then(async (response): Promise<Settings> => {
         if (response.status === 401 || response.status === 403) return { enabled: false, journal: false };
         if (!response.ok) return { enabled: true, journal: false };
-        const answered = (await response.json()) as { Enabled?: boolean; Journal?: boolean };
+        const answered = (await response.json()) as { Enabled?: boolean; Journal?: boolean; Lighter?: boolean };
         settingsSeen.set(key, answered.Enabled !== false);
+        lighterSeen.set(key, answered.Lighter === true);
         if (answered.Enabled === false) log("regular player: Lumen does not play for this user (plugin settings)");
         return { enabled: answered.Enabled !== false, journal: answered.Journal === true };
       })
@@ -802,6 +840,18 @@ function settingsOf(state: State, api: ReturnType<Deps["ServerConnections"]["get
 
 /** La dernière réponse connue des réglages pour ce compte, quel que soit son âge ; `null` : jamais reçue. */
 const settingsSeen = new Map<string, boolean>();
+
+/** La version allégée est-elle permise ? Les réglages sont toujours connus avant qu'un fichier soit ouvert (`getDeviceProfile`). */
+const lighterSeen = new Map<string, boolean>();
+
+function lighterWanted(state: State, item: JellyfinItem): boolean {
+  try {
+    const api = state.deps.ServerConnections.getApiClient(item.ServerId);
+    return lighterSeen.get(`${api.serverAddress()}|${api.getCurrentUserId()}`) ?? false;
+  } catch {
+    return false;
+  }
+}
 
 function settingsHint(state: State, item: JellyfinItem): boolean | null {
   try {
@@ -1104,18 +1154,6 @@ function step(state: State, name: string): void {
   if (!(name in state.steps)) state.steps[name] = Math.round(performance.now() - state.stepsFrom);
 }
 
-/** La marge gardée avant la fin d'une zone chargée : y poser la tête la laisserait aussitôt à sec. */
-const LOADED_MARGIN_S = 1;
-
-/** L'élément a-t-il déjà cette position en mémoire, avec de quoi jouer derrière ? */
-function loadedAt(element: HTMLVideoElement, seconds: number): boolean {
-  const spans = element.buffered;
-  for (let i = 0; i < spans.length; i += 1) {
-    if (seconds >= spans.start(i) && seconds <= spans.end(i) - LOADED_MARGIN_S) return true;
-  }
-  return false;
-}
-
 /** Un saut : de l'ordre à la première image présentée après lui. */
 function timeSeek(state: State): void {
   const recorder = state.recorder;
@@ -1218,6 +1256,8 @@ function ask(state: State, engine: Core, item: JellyfinItem, source: JellyfinMed
     },
     onWarning: (warning) => hooks.onWarning(warning),
     onError: (message, kind, facts) => hooks.onError(message, kind, facts),
+    // Réglage éteint : le lecteur est, à l'octet près, celui d'avant.
+    fluid: lighterWanted(state, item),
     ...options,
   });
 }
@@ -1358,9 +1398,21 @@ async function open(self: LumenPlayer, element: HTMLVideoElement, options: Strea
         handOver(self, "mediadecodeerror");
         return;
       }
+      if (facts?.rebuildUseless === true) {
+        log("reopening the file would not help, handing over to the regular player");
+        handOver(self, "mediadecodeerror");
+        return;
+      }
       if (retryPceDecoded(message)) return;
+      // Page cachée : la reconstruction attend le retour (`checkAfterReturn`). Une source reprise se dit aussitôt perdue, et
+      // trois reconstructions refusées sous un écran verrouillé épuiseraient le budget pour rien.
+      if (kind !== "network" && state.playback?.lost && document.visibilityState === "hidden") {
+        log("source lost while the page is hidden, reopening on return");
+        return;
+      }
       void rebuild(self, kind === "network" ? "network" : "source lost").then((rebuilt) => {
-        if (!rebuilt) handOver(self, kind === "network" ? "network" : "mediadecodeerror");
+        // Des pertes de source parmi les réouvertures : le lien n'est pas seul en cause, et y revenir referait la panne.
+        if (!rebuilt) handOver(self, kind === "network" ? "network" : "mediadecodeerror", kind === "network" && states.get(self)!.rebuilds.every((past) => past.why === "network"));
       });
     },
   };
@@ -1459,6 +1511,7 @@ async function open(self: LumenPlayer, element: HTMLVideoElement, options: Strea
     return;
   }
   state.playback = playback;
+  watchLink(state, engine, element, item, source, playback);
   // Un départ de zéro part avec sa première image, pas avant (`openingHold`, contrat du moteur).
   await (playback.openingHold() ?? Promise.resolve());
   step(state, "released");
@@ -1467,12 +1520,218 @@ async function open(self: LumenPlayer, element: HTMLVideoElement, options: Strea
   if (!resume?.paused) await element.play();
 }
 
-/** Rend la lecture à jellyfin-web : pour lui c'est une erreur de lecture, il renégocie et transcode. Une seule fois par flux. */
-function handOver(self: LumenPlayer, type: "network" | "mediadecodeerror"): void {
+/**
+ * Regarde le lien pendant que le film joue : quand il ne porte plus le fichier, une version allégée est demandée au serveur,
+ * raccordée dans le même lecteur, et rendue dès que le lien se remet. jellyfin-web n'en sait rien : même élément, même
+ * horloge, ses sous-titres et ses rapports continuent.
+ */
+function watchLink(state: State, engine: Core, element: HTMLVideoElement, item: JellyfinItem, source: JellyfinMediaSource, playback: Playback): void {
+  if (!playback.fluid) return;
+  // Sans séance, le moteur ne compte pas ce que le lien livre — et la bascule ne se déciderait jamais.
+  const session = `${item.Id}#${state.opening}`;
+  engine.diagBegin(session);
+  state.endMeasure = () => engine.diagEnd(session);
+  const api = state.deps.ServerConnections.getApiClient(item.ServerId);
+  const fluid = new engine.FluidSwitch({
+    playback: () => (state.playback === playback ? playback : null),
+    video: () => element,
+    needBps: () => source.Bitrate ?? null,
+    measure: engine.diagLinkMeasure,
+    allowed: () => true,
+    // Un saut confié au moteur, une réouverture, une page cachée : rien à décider maintenant.
+    blocked: () => state.rebuilding !== null || state.handedOver || document.visibilityState === "hidden",
+    unstable: engine.networkUnstable,
+    negotiate: (step, at, sound, signal) =>
+      negotiateLight(
+        {
+          server: api.serverAddress(),
+          token: api.accessToken(),
+          userId: api.getCurrentUserId(),
+          itemId: item.Id!,
+          mediaSourceId: source.Id!,
+          audioIndex: source.DefaultAudioStreamIndex ?? null,
+          streams: source.MediaStreams,
+          targetBps: step.targetBps,
+          maxWidth: engine.lighterMaxWidth(step.targetBps),
+          audioBps: engine.lighterAudioBps(step.targetBps),
+          atSeconds: at,
+          sound,
+          soundFixed: engine.isWebKit(),
+        },
+        signal
+      ).catch((error: unknown) => {
+        // Le moteur ne redemande la même version en AAC que sur son propre refus nommé ; sur un autre, il attendrait une minute.
+        throw error instanceof SoundTooHeavy ? new engine.SoundTooHeavy(error.message) : error;
+      }),
+    // Le détail est pour qui cherche : la console ordinaire ne dit que les changements.
+    log: () => ({ note: (text) => console.debug("[Lumen] link:", text) }),
+    trace: (text) => console.debug("[Lumen] link:", text),
+    report: () => {},
+    changed: (now) => log(now === "light" ? "playing a lighter version, the link is too slow for the file" : "playing the file again"),
+  });
+  state.fluid = fluid;
+  fluid.start();
+}
+
+/**
+ * Rend la lecture à jellyfin-web : pour lui c'est une erreur de lecture, il renégocie et transcode. Une seule fois par flux.
+ * `forLink` : seul le lien est en cause, ni le fichier, ni le décodeur, ni un refus du serveur.
+ */
+function handOver(self: LumenPlayer, type: "network" | "mediadecodeerror", forLink = false): void {
   const state = states.get(self)!;
   if (state.handedOver) return;
   state.handedOver = true;
+  if (forLink) leaveForLink(self);
   state.deps.events.trigger(self, "error", [{ type }]);
+}
+
+/**
+ * jellyfin-web consulte `getMaxStreamingBitrate` sur son lecteur avant son propre réglage : posée le temps d'une négociation, elle
+ * décide du débit sans que le réglage du spectateur soit lu ni réécrit. Retirée dès le flux suivant (`settleAway`).
+ */
+function announce(self: LumenPlayer, bps: number | null): void {
+  const player = self as unknown as { getMaxStreamingBitrate?: () => number };
+  if (bps === null) delete player.getMaxStreamingBitrate;
+  else player.getMaxStreamingBitrate = () => bps;
+}
+
+/**
+ * Le lien ne porte plus ce film. jellyfin-web, laissé à lui-même, redemande le débit mesuré au lancement : il part ici au débit
+ * reçu, et Lumen reprendra quand le lien portera de nouveau le fichier (`linkReturn.ts`). Seulement si le réglage « version
+ * allégée » le permet, et si les fonctions de jellyfin-web dont ce chemin dépend sont là : sinon, tout se passe comme avant.
+ */
+function leaveForLink(self: LumenPlayer): void {
+  const state = states.get(self)!;
+  try {
+    const manager = state.deps.playbackManager;
+    const { item, mediaSource: source } = state.current?.options ?? {};
+    if (!item?.Id || !source?.Id || !source.Bitrate || !lighterWanted(state, item)) return;
+    if (typeof manager.getMaxStreamingBitrate !== "function" || typeof manager.getAudioStreamIndex !== "function" || typeof manager.setAudioStreamIndex !== "function" || typeof manager.playMethod !== "function") return;
+    const before = manager.getMaxStreamingBitrate(self);
+    if (!(before > 0)) return;
+    const bps = startingBps([10_000, 30_000, 90_000].map((ms) => loadedCore?.diagLinkMeasure(ms) ?? null), source.Bitrate, before);
+    forgetAway(self);
+    state.away = { item, source, before, bps, timer: null, going: false };
+    announce(self, bps);
+    log(`the connection is too slow, the regular player takes over at ${(bps / 1e6).toFixed(2)} Mb/s`);
+  } catch (error) {
+    forgetAway(self);
+    console.debug("[Lumen] link:", error);
+  }
+}
+
+/** Plus rien à reprendre : la lecture se ferme, ou le spectateur a choisi autre chose. */
+function forgetAway(self: LumenPlayer): void {
+  const state = states.get(self)!;
+  announce(self, null);
+  state.linkReturn.drop();
+  if (state.away?.timer) clearInterval(state.away.timer);
+  state.away = null;
+}
+
+/** Un flux commence. `mine` : Lumen le lit. */
+function settleAway(self: LumenPlayer, options: StreamInfo, mine: boolean): void {
+  const state = states.get(self)!;
+  const { away } = state;
+  announce(self, null);
+  if (!away) return;
+  try {
+    const same = options.item?.Id === away.item.Id;
+    if (mine || !same || options.playMethod !== "Transcode") {
+      if (mine && same && away.going) state.linkReturn.returned(away.item.Id!);
+      return forgetAway(self);
+    }
+    if (away.going) {
+      // Une coupure pour rien : ce serveur ne rend pas le fichier. Un second essai en ferait une autre.
+      log("the server did not give the file back, staying with the regular player");
+      return forgetAway(self);
+    }
+    if (away.timer) {
+      // Le spectateur a changé de piste ou de sous-titres : rien ne change. De qualité : c'est la sienne qui vaut.
+      if (state.deps.playbackManager.getMaxStreamingBitrate!(self) !== away.bps) forgetAway(self);
+      else state.linkReturn.drop();
+      return;
+    }
+    state.linkReturn.left(away.item.Id!);
+    away.timer = setInterval(() => watchAway(self, away), 250);
+  } catch {
+    forgetAway(self);
+  }
+}
+
+function watchAway(self: LumenPlayer, away: Away): void {
+  const state = states.get(self)!;
+  const element = state.element;
+  if (state.away !== away || !element) return;
+  const { item, source } = away;
+  const api = state.deps.ServerConnections.getApiClient(item.ServerId);
+  const manager = state.deps.playbackManager;
+  state.linkReturn.tick({
+    ready: () => playsQuietly(element) && state.playback === null && state.verdicts.get(item.Id!)?.ok !== false,
+    position: () => element.currentTime,
+    remaining: () => element.duration - element.currentTime,
+    ahead: () => aheadOf(element),
+    sourceBps: source.Bitrate!,
+    url: streamAddress(api.serverAddress(), item.Id!, source.Id!),
+    headers: () => ({ Authorization: `MediaBrowser Token="${api.accessToken()}"` }),
+    prepare: (at, signal) => prepareReturn(self, away, at, signal),
+    discard: () => dropStandby(state),
+    returnTo: (at) => {
+      // Une renégociation à piste inchangée : la seule que jellyfin-web offre sans réécrire le réglage de qualité ni remesurer
+      // le lien (il en annoncerait 70 %, et le serveur pourrait transcoder encore). Le plafond annoncé est celui d'avant.
+      if (manager.playMethod!(self) !== "Transcode") return forgetAway(self);
+      away.going = true;
+      state.order = { at: performance.now(), seconds: at };
+      announce(self, away.before);
+      state.returnAt = at;
+      try {
+        manager.setAudioStreamIndex!(manager.getAudioStreamIndex!(self), self);
+      } finally {
+        state.returnAt = null;
+      }
+      // Sans réponse du serveur, le film continue chez jellyfin-web, et l'essai suivant viendra à son heure.
+      setTimeout(() => {
+        if (state.away !== away || !away.going) return;
+        away.going = false;
+        announce(self, null);
+        dropStandby(state);
+      }, RETURN_ANSWER_MS);
+    },
+    note: (what) => log(what),
+  });
+}
+
+/** Au-delà, la renégociation du retour n'a pas abouti. */
+const RETURN_ANSWER_MS = 15_000;
+/** L'ouverture du retour est lancée jusqu'à vingt-cinq secondes d'avance : elle doit survivre jusque-là. */
+const RETURN_STANDBY_MS = 45_000;
+
+/**
+ * Ouvre le fichier à la position du retour pendant que jellyfin-web joue encore : en-tête, décodeur du son, et le début du film à
+ * cette position (`prepare`, côté moteur). C'est la vérification gardée (`Standby`), à une autre position : l'ouverture qui suit la reprend telle quelle.
+ */
+async function prepareReturn(self: LumenPlayer, away: Away, at: number, signal: AbortSignal): Promise<(() => number) | null> {
+  const state = states.get(self)!;
+  const engine = await loadCore();
+  if (signal.aborted) return null;
+  dropStandby(state);
+  const hooks: ProbeHooks = { onWarning: () => {}, onError: () => {} };
+  let picked: number | null | undefined;
+  const audioIndex = state.deps.playbackManager.getAudioStreamIndex!(self);
+  const source = audioIndex == null ? away.source : { ...away.source, DefaultAudioStreamIndex: audioIndex };
+  const probe = ask(state, engine, away.item, source, at, { prepare: signal, picked: (track) => (picked = track) }, hooks);
+  const mine: Standby = { itemId: away.item.Id!, mediaSourceId: away.source.Id!, startSeconds: at, probe, viable: probe.then(() => {}), hooks, picked: () => picked, spent: false, timer: setTimeout(() => state.standby === mine && dropStandby(state), RETURN_STANDBY_MS) };
+  mine.viable.catch(() => {});
+  state.standby = mine;
+  // Le signal ferme sa source : gardée, elle ferait échouer l'ouverture qui la reprendrait.
+  signal.addEventListener("abort", () => state.standby === mine && dropStandby(state), { once: true });
+  try {
+    const { readShare } = await probe;
+    return signal.aborted ? null : readShare;
+  } catch {
+    if (state.standby === mine) dropStandby(state);
+    return null;
+  }
 }
 
 /**
@@ -1489,7 +1748,7 @@ function switchAudio(self: LumenPlayer, index: number): void {
   const wanted = audioTrackFor(source.MediaStreams, index, playback.audioTracks.map((track) => track.number));
   if (wanted === null || wanted === playback.currentAudioTrack) return;
   current.options = { ...current.options, mediaSource: { ...source, DefaultAudioStreamIndex: index } };
-  const seconds = playback.position > 0 ? playback.position : state.lastPosition;
+  const seconds = reopenAt(state, playback);
   const startedAt = performance.now();
   const recorder = state.recorder;
   void reopen(self, current, seconds, state.wasPaused).then((reopened) => {
@@ -1517,23 +1776,25 @@ const SAME_PLACE_S = 2;
  * transcodage par le serveur pour le reste du film.
  *
  * Borné : au-delà de trois fois en trois minutes, ou si la réouverture échoue, rend faux — à l'appelant
- * de passer la main à jellyfin-web. Une perte répétée au même endroit rouvre à l'image clé suivante.
+ * de passer la main à jellyfin-web. `onReturn` compte dans ce budget mais n'y est pas soumise : iOS ferme la source à
+ * chaque passage en arrière-plan, et chacune attend un retour du spectateur, donc jamais une boucle. Une perte répétée au même endroit rouvre à l'image clé suivante.
  */
-async function rebuild(self: LumenPlayer, why: string): Promise<boolean> {
+async function rebuild(self: LumenPlayer, why: string, onReturn = false): Promise<boolean> {
   const state = states.get(self)!;
   const current = state.current;
   const playback = state.playback;
   if (!current || !playback || state.rebuilding !== null) return state.rebuilding !== null;
   const now = performance.now();
   state.rebuilds = state.rebuilds.filter((past) => now - past.at < REBUILD_WINDOW_MS);
-  if (state.rebuilds.length >= MAX_REBUILDS) {
+  if (!onReturn && state.rebuilds.length >= MAX_REBUILDS) {
     log(`reopened ${MAX_REBUILDS} times in ${REBUILD_WINDOW_MS / 60_000} minutes, handing over to the regular player`);
     return false;
   }
-  let seconds = playback.position > 0 ? playback.position : state.lastPosition;
+  let seconds = reopenAt(state, playback);
   const last = state.rebuilds[state.rebuilds.length - 1];
-  if (last && Math.abs(last.seconds - seconds) < SAME_PLACE_S) seconds = playback.nextKeyframeAfter(seconds) ?? seconds;
-  state.rebuilds.push({ at: now, seconds });
+  // Une source reprise par la plateforme sans échec de décodage : le passage du film n'y est pour rien, rien n'est sauté.
+  if (last && !playback.reclaimed && Math.abs(last.seconds - seconds) < SAME_PLACE_S) seconds = playback.nextKeyframeAfter(seconds) ?? seconds;
+  state.rebuilds.push({ at: now, seconds, why });
   // En pause, il le reste : par le spectateur, ou par le système quand la page est passée en arrière-plan.
   const paused = state.wasPaused;
   log(`reopening (${why}) at ${seconds.toFixed(1)} s${paused ? ", paused" : ""}; engine at ${playback.position.toFixed(1)} s, last played position ${state.lastPosition.toFixed(1)} s`);
@@ -1585,7 +1846,7 @@ function checkAfterReturn(): void {
     const state = instance ? states.get(instance) : null;
     if (!instance || !state?.playback?.lost || state.rebuilding !== null) return;
     const self = instance as LumenPlayer;
-    void rebuild(self, "back to the foreground").then((rebuilt) => {
+    void rebuild(self, "back to the foreground", true).then((rebuilt) => {
       if (!rebuilt) handOver(self, "mediadecodeerror");
     });
   };
@@ -1614,6 +1875,7 @@ window.addEventListener("pagehide", (event) => {
 /** Pour les bancs et le diagnostic : ce que le pont est en train de faire, sans rien pouvoir y changer. */
 w.Lumen = {
   config,
+  ...(config.bench ? { leaveForLink: () => instance && handOver(instance as LumenPlayer, "network", true) } : {}),
   trace: () => core?.then((engine) => engine.traceText()) ?? Promise.resolve(""),
   status() {
     const state = instance ? states.get(instance) : null;
@@ -1621,7 +1883,11 @@ w.Lumen = {
     return {
       adopted: state.adopted,
       playing: state.playback !== null,
+      source: state.fluid?.state ?? null,
+      lighter: state.fluid?.live() ?? null,
       standby: lastStandby,
+      away: state.away ? { bps: state.away.bps } : null,
+      steps: { ...state.steps },
       position: state.playback?.position ?? null,
       audioTrack: state.playback?.currentAudioTrack ?? null,
       diagnostics: state.playback?.diagnostics ?? null,

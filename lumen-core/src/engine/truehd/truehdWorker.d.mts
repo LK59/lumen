@@ -10,6 +10,11 @@ export interface DecodedBatch {
   sampleRate: number;
   /** Blocs que le décodeur a refusés. */
   errors: number;
+  /**
+   * Présent seulement quand les canaux ou la fréquence changent dans le lot : ceux de chaque bloc
+   * (zéro pour un bloc sans image). `channels` et `sampleRate` ne valent alors que pour le dernier.
+   */
+  mixed?: { channels: Int32Array; sampleRates: Int32Array };
 }
 
 /** La mémoire d'entrée d'un décodeur dans le module, gardée d'un lot à l'autre. */

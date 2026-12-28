@@ -8,10 +8,12 @@
 // back leaves you unable to tell a path that works from a path that was never used.
 
 import { playerWarning } from "./playerWarning";
-import type { Remuxer, RemuxPlan } from "./remuxer";
+import type { RemuxPlan } from "./remuxer";
+import type { SegmentReader } from "./segmentReader";
+import { joinSource, type JoinReport, type SourceEnds, type SourceJoin } from "./mseJoin";
 import { trace, traceRecent } from "./trace";
-import { diagInterval, diagNow, diagStallFacts } from "./playbackDiagnosis";
-import { describeNetwork, isNetworkFailure, isReadAbandoned } from "./byteSource";
+import { diagArrivedAt, diagInterval, diagNow, diagStallFacts } from "./playbackDiagnosis";
+import { describeNetwork, isFileReplaced, isNetworkFailure, isReadAbandoned } from "./byteSource";
 import { networkUnstable } from "../support/networkTrouble";
 import { isUnreadableZone } from "./unreadableZone";
 import { BufferQueue } from "./bufferQueue";
@@ -43,12 +45,30 @@ import type { BufferBudget, ByteRate } from "./bufferBudget";
 export { containerAccepts, playabilityOf } from "./mseSupport";
 export type { MseCallbacks, RecoveryFacts, UnreadableZoneEvent, UnreadableZoneNotice } from "./mseTypes";
 
+/** Le temps laissé à WebKit pour poser l'erreur de l'élément après avoir fermé la source — voir `announceLoss`. */
+const LOSS_SETTLE_MS = 100;
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+}
+
+/**
+ * Ce que l'élément annonce pendant qu'il change de source, et qui n'est vrai que d'un élément vide : une position et une
+ * durée à zéro, une attente. Voir `MseSource.curtain`.
+ */
+const EMPTY_ELEMENT_EVENTS = ["abort", "emptied", "timeupdate", "durationchange", "waiting"] as const;
+
+/** L'avance sous laquelle la tête est à court de son — voir `handSilentTrack`. */
+const SILENT_TRACK_LEAD_SECONDS = 0.5;
+
 export class MseSource {
   private readonly source: MediaSource | ManagedMediaSource;
   private videoBuffer: SourceBuffer | null = null;
   private audioBuffer: SourceBuffer | null = null;
   private videoOps: BufferQueue | null = null;
   private audioOps: BufferQueue | null = null;
+  /** La main déjà rendue pour un son que rien ici ne peut combler — voir `handSilentTrack`. */
+  private soundGivenUp = false;
   /** Consecutive refused appends. A single one is worth retrying; a run of them is not. */
   private appendFailures = 0;
   /** Nouveaux essais réseau faits sans vider le tampon depuis le dernier envoi réussi. */
@@ -60,6 +80,13 @@ export class MseSource {
    * ce que le tampon tient déjà à partir de son propre début, qui est retiré juste avant l'envoi.
    */
   private trimBeforeNextAppend = false;
+  /** Le changement de source en cours : rien ne se lit tant que le lecteur de morceaux n'est pas passé à l'autre. */
+  private changing = false;
+  /** Le raccord que fera le prochain segment — voir `changeSource`. */
+  private join: SourceJoin | null = null;
+  /** Le dernier raccord fait, et combien : pour qui l'a demandé, et pour le journal. */
+  lastJoin: JoinReport | null = null;
+  joins = 0;
   /**
    * Plus aucune lecture jusqu'au nouvel essai : le lecteur de fichier est resté là où l'erreur l'a
    * laissé, peut-être au milieu d'une grappe, et seul le nouvel essai le repositionne. Sans ce
@@ -105,6 +132,7 @@ export class MseSource {
    * ouverture au début, qui n'a personne à attendre.
    */
   private pendingStart: number | null = null;
+  private readonly bornAt = Date.now();
   /**
    * Le départ d'une ouverture depuis le début, retenu jusqu'à la première image — voir
    * `OpeningStartHold` (26/10/2026). `null` pour une reprise, une ouverture laissée à l'arrêt, et
@@ -191,6 +219,15 @@ export class MseSource {
    * rebuild — its budget, its skip past a place that failed twice — takes over from here.
    */
   private stuck = false;
+  /** La plateforme a repris la source, même si elle l'a rouverte depuis — voir `sourceGone`. */
+  private gone = false;
+  /** La perte est dite à l'hôte, ou va l'être — voir `announceLoss`. */
+  private lossTimer: ReturnType<typeof setTimeout> | null = null;
+  private lossSaid = false;
+  /** Depuis quand l'élément n'a plus sa source d'avant — voir `reopen`. `null` : une ouverture ordinaire, ou l'image est revenue. */
+  private detachedAt: number | null = null;
+  /** Rend la main à `open`, qui attend `sourceopen`, quand la source est détruite avant. */
+  private stopWaiting: (() => void) | null = null;
   /** La zone illisible (§93) — voir `UnreadableZoneHold`. */
   private readonly zones: UnreadableZoneHold;
   /** Où reprendre après `handOver` — voir `position`. */
@@ -212,7 +249,7 @@ export class MseSource {
 
   private constructor(
     private readonly video: HTMLVideoElement,
-    private readonly remuxer: Remuxer,
+    private readonly remuxer: SegmentReader,
     private readonly plan: RemuxPlan,
     private readonly callbacks: MseCallbacks,
     Source: MediaSourceCtor
@@ -306,7 +343,7 @@ export class MseSource {
 
   static async attach(
     video: HTMLVideoElement,
-    remuxer: Remuxer,
+    remuxer: SegmentReader,
     plan: RemuxPlan,
     callbacks: MseCallbacks,
     startSeconds = 0,
@@ -387,6 +424,7 @@ export class MseSource {
      */
     let openTimer: ReturnType<typeof setTimeout> | undefined;
     const opened = new Promise<void>((resolve, reject) => {
+      this.stopWaiting = resolve;
       this.source.addEventListener("sourceopen", () => resolve(), { once: true });
       openTimer = setTimeout(
         () => reject(new Error(`MediaSource jamais ouverte en ${SOURCE_OPEN_TIMEOUT_MS / 1000} s. ${this.elementState()}`)),
@@ -413,6 +451,7 @@ export class MseSource {
       throw error;
     } finally {
       clearTimeout(openTimer);
+      this.stopWaiting = null;
     }
     if (this.destroyed) return;
 
@@ -433,6 +472,8 @@ export class MseSource {
       }
       this.watchEvictions(this.videoBuffer, "vidéo");
       if (this.audioBuffer) this.watchEvictions(this.audioBuffer, "audio");
+      // Le décalage est déjà connu d'une source reprise à une autre : sans cela, rien ne donnait plus sa durée à celle-ci.
+      if (this.delaySeconds > 0) this.declareDuration();
 
       await this.appendTo(this.videoOps, this.plan.videoInit, this.generation);
       trace("segment d'initialisation vidéo accepté");
@@ -440,6 +481,8 @@ export class MseSource {
         await this.appendTo(this.audioOps, this.plan.audioInit, this.generation);
         trace("segment d'initialisation audio accepté");
       }
+      // Détruite pendant ces envois (une piste changée en pleine reconstruction) : ni écouteur, ni chien de garde.
+      if (this.destroyed) return;
 
       // Positioned before the first read, not after it. Filling thirty seconds from the beginning
       // and then throwing all of it away is what made resuming a part-watched episode feel slow.
@@ -456,7 +499,8 @@ export class MseSource {
       // séance fermée pendant le générique de fin — attendait un média qui n'existe pas, et
       // l'ouverture restait sur son chargement.
       if (this.plan.durationSeconds > 0) startSeconds = Math.min(startSeconds, Math.max(0, this.plan.durationSeconds - 2));
-      if (startSeconds > NO_INDEX_REACH_SECONDS && reachable(this.remuxer.seekable, startSeconds)) {
+      // Une source refaite (`reopen`) a déjà son lecteur de morceaux en place, et sa position.
+      if (this.pendingStart === null && startSeconds > NO_INDEX_REACH_SECONDS && reachable(this.remuxer.seekable, startSeconds)) {
         this.remuxer.seekTo(startSeconds);
         // La cible, pas le jeton « déplacement de la source » : la tête n'est écrite qu'à
         // l'arrivée du média (`placePendingStart`, qui pose alors le jeton). Posé ici, il restait
@@ -517,6 +561,7 @@ export class MseSource {
       if (typeof window !== "undefined" && typeof window.addEventListener === "function") window.addEventListener("online", this.onOnline);
       this.lastAppendAt = Date.now();
       this.watchdogTimer = setInterval(this.watchdog, WATCHDOG_MS);
+      this.heedSeekWhileEmpty();
 
       // Started, not waited for. Filling runs until there is a comfortable amount of media, and
       // waiting for that before declaring the player ready makes the whole session hostage to it:
@@ -532,8 +577,23 @@ export class MseSource {
     }
   }
 
+  private declareDuration(): void {
+    const duration = this.plan.durationSeconds + this.delaySeconds;
+    // Guarded rather than assumed. Setting a MediaSource's duration throws outright while
+    // any of its buffers is updating, and eviction queues a removal without waiting for
+    // it — so this could land in that window and abort a fill loop that had nothing wrong
+    // with it. What it costs when it fails is the far end of the scrub bar, briefly.
+    if (this.source.readyState !== "open" || !(duration > 0) || !Number.isFinite(duration)) return;
+    try {
+      this.source.duration = duration;
+    } catch {
+      // Busy. The next segment sets it, and nothing depends on it being set now.
+    }
+  }
+
   /** The clock moved: the guard decides what that means, the source reads on. */
   private readonly request = () => {
+    if (this.sourceGone()) return;
     this.guard.clockTicked();
     void this.fill();
   };
@@ -561,6 +621,7 @@ export class MseSource {
   };
 
   private readonly onPlay = () => {
+    if (this.sourceGone()) return this.announceLoss();
     this.onResumed();
     this.guard.playing();
     void this.fill();
@@ -569,12 +630,65 @@ export class MseSource {
   private readonly onElementError = () => {
     trace(`l'élément a échoué : ${this.elementState()}`);
     this.noteLoss();
+    // Firefox et Chromium laissent la source ouverte derrière un échec de décodage : seul l'envoi suivant, refusé, le disait. Avec la
+    // suite déjà chargée, rien ne partait plus et le film restait figé sans un mot (28/12/2026). Un élément en erreur ne repart
+    // jamais : c'est une perte. À l'ouverture, en revanche, l'hôte a son propre chemin.
+    if (this.video.error && this.videoBuffer && this.detachedAt === null && this.clock.lastPlayingAt > 0) this.gone = true;
+    if (this.sourceGone()) this.announceLoss();
   };
 
   private readonly onSourceClosed = () => {
     trace(`la MediaSource s'est fermée — ${this.elementState()}`);
     this.noteLoss();
+    this.gone = true;
+    if (!this.finished) this.announceLoss();
   };
+
+  /**
+   * La plateforme a-t-elle repris cette source ? Une fois oui, toujours oui.
+   *
+   * `readyState` ne suffit pas : WebKit, quand son processus vidéo s'arrête, recharge l'élément de
+   * lui-même — source fermée, tampons retirés, tête à zéro, aucune erreur — puis rouvre la **même**
+   * source, vide, quelques millisecondes plus tard. Lue à ce moment-là elle se disait « open », la perte
+   * était oubliée, et le film partait au lecteur ordinaire de l'hôte au lieu d'être reconstruit (iPad, 24/12/2026).
+   */
+  private sourceGone(): boolean {
+    if (this.gone || this.destroyed || !this.videoBuffer) return this.gone && !this.destroyed;
+    // Absent d'un vieux moteur ou d'un modèle de test : la question ne se pose alors pas.
+    const held = this.source.sourceBuffers as SourceBufferList | undefined;
+    const detached = held !== undefined && !Array.prototype.includes.call(held, this.videoBuffer);
+    if (this.source.readyState === "closed" || detached) this.gone = true;
+    return this.gone;
+  }
+
+  /** Le film est allé au bout : une source reprise sous l'écran de fin n'est reconstruite que sur un geste. */
+  private get finished(): boolean {
+    return this.ended && this.playerEnd - Math.max(this.lastPlayedAt, this.video.currentTime) < 1;
+  }
+
+  /**
+   * Dit la perte à l'hôte, une seule fois, qui reconstruit — en pause aussi, sans attendre qu'un envoi échoue.
+   *
+   * Un court instant après : WebKit ferme la source *avant* de poser l'erreur de l'élément, et c'est elle qui
+   * distingue un échec de décodage d'une source simplement reprise (`reclaimed`).
+   */
+  private announceLoss(detail = "source perdue"): void {
+    if (this.destroyed || this.stuck || this.networkGaveUp || this.zones.zoneHanded || this.lossSaid || this.lossTimer) return;
+    this.noteLoss();
+    // Ce qui était en lecture n'a plus où aller.
+    this.generation += 1;
+    this.lossTimer = setTimeout(() => {
+      this.lossTimer = null;
+      if (this.destroyed || this.stuck || this.networkGaveUp || this.lossSaid) return;
+      this.lossSaid = true;
+      this.callbacks.onError(`${detail} ${this.elementState()}`, "playback");
+    }, LOSS_SETTLE_MS);
+  }
+
+  /** Reprise par la plateforme sans échec de décodage : le passage du film n'y est pour rien. */
+  get reclaimed(): boolean {
+    return this.sourceGone() && !this.stuck && !this.video.error;
+  }
 
   private noteLoss(): void {
     this.loss.noteLoss();
@@ -617,6 +731,11 @@ export class MseSource {
   private readonly onSeeking = () => {
     if (this.destroyed) return;
     const target = this.video.currentTime;
+    if (this.sourceGone()) {
+      // Le retour à zéro du rechargement n'est pas un geste ; une vraie cible, elle, est où reconstruire.
+      if (target > 0) this.seekState.started(target, Date.now());
+      return this.announceLoss();
+    }
     this.seekState.started(target, Date.now());
     // This object's own move, already being served — serving it again would clear the buffers
     // it is in the middle of refilling.
@@ -787,7 +906,9 @@ export class MseSource {
 
   private async runFill(): Promise<void> {
     // Une zone illisible : le lecteur de fichier est resté devant elle, et il n'y a rien d'autre à lire.
-    if (this.destroyed || this.ended || this.networkHold || this.networkGaveUp || this.zones.zone || this.zones.zoneHanded) return;
+    if (this.destroyed || this.ended || this.changing || this.readingHold || this.networkHold || this.networkGaveUp || this.zones.zone || this.zones.zoneHanded) return;
+    if (this.sourceGone()) return this.announceLoss();
+    this.filled = true;
     // À chaque battement d'horloge aussi, pas seulement après un envoi : une avance bornée par la
     // place du son (`audioRoom`) n'envoie plus rien, et l'arrière qui la bornait ne serait alors
     // retiré qu'une fois l'avance tombée au plancher.
@@ -813,12 +934,14 @@ export class MseSource {
         if (lead >= MIN_BUFFER_SECONDS && !this.streamingWanted) break;
         // A seek is waiting. Reading thirty more seconds of a place the viewer has already left
         // is what makes a second seek feel like it does nothing for several seconds.
-        if (this.seekState.requested !== null) break;
+        if (this.seekState.requested !== null || this.changing) break;
+        // La piste copiée s'est tue et la tête y est : l'image s'empilait jusqu'au quota, sans rien à jouer.
+        if (lead < SILENT_TRACK_LEAD_SECONDS && this.handSilentTrack()) break;
 
         const builtFrom = diagNow();
         const segment = await this.remuxer.nextSegment();
         diagInterval("segment", builtFrom);
-        if (this.generation !== generation || this.destroyed || this.networkGaveUp) break;
+        if (this.generation !== generation || this.destroyed || this.networkGaveUp || this.changing) break;
         // La borne d'un ajout devant (`performSeek`), pas la fin du fichier : la suite est déjà là.
         // D'ordinaire vue avec le dernier segment, plus bas ; ici, une borne trouvée sans rien avant.
         if (!segment && this.remuxer.stoppedShort) {
@@ -859,18 +982,7 @@ export class MseSource {
         // account for it: the media now ends that much later than the file does.
         if (this.delaySeconds === 0) {
           this.delaySeconds = this.remuxer.diagnostics().presentationDelaySeconds;
-          const duration = this.plan.durationSeconds + this.delaySeconds;
-          // Guarded rather than assumed. Setting a MediaSource's duration throws outright while
-          // any of its buffers is updating, and eviction queues a removal without waiting for
-          // it — so this could land in that window and abort a fill loop that had nothing wrong
-          // with it. What it costs when it fails is the far end of the scrub bar, briefly.
-          if (this.source.readyState === "open" && duration > 0 && Number.isFinite(duration)) {
-            try {
-              this.source.duration = duration;
-            } catch {
-              // Busy. The next segment sets it, and nothing depends on it being set now.
-            }
-          }
+          this.declareDuration();
         }
 
         if (segment.subtitles.length > 0) this.callbacks.onSubtitles?.(segment.subtitles);
@@ -880,7 +992,27 @@ export class MseSource {
         // remplacer est retiré d'abord — jamais deux fois les mêmes images dans le tampon, ce qui
         // n'arrive nulle part ailleurs dans ce lecteur — et tout ce qui précède reste.
         // Lu avant d'être effacé : ce segment relu n'entre pas dans la mesure du débit, plus bas.
-        const reread = this.trimBeforeNextAppend;
+        const join = this.join;
+        const reread = this.trimBeforeNextAppend || join !== null;
+        let fragments = segment.video;
+        // Le premier segment d'une autre source : il retire lui-même ce qu'il remplace.
+        if (join && this.videoOps && segment.video.length > 0) {
+          this.join = null;
+          this.trimBeforeNextAppend = false;
+          this.lastJoin = await joinSource(join, segment.video[0], this.videoOps, this.audioOps, () => this.video.currentTime, (queue, from) => this.clearFrom(queue, from));
+          this.joins += 1;
+          trace(
+            `source changée à ${this.lastJoin.joinAt.toFixed(2)} s, tête à ${this.lastJoin.headAt.toFixed(2)} s — ${join.video.mime}, ` +
+              `trou ${this.lastJoin.holeMs} ms puis ${this.lastJoin.gapMs} ms, ${this.lastJoin.tookMs} ms`
+          );
+          // Ce que pesait l'autre ne dit rien de celle-ci : le budget se remesure, comme à une ouverture.
+          this.videoRate.reset();
+          this.audioRate.reset();
+          fragments = segment.video.slice(1);
+          deepestSoFar = this.bufferedEnd();
+          furthestLanes = this.laneProgress();
+          fruitless = 0;
+        }
         if (this.trimBeforeNextAppend) {
           this.trimBeforeNextAppend = false;
           const from = this.remuxer.diagnostics().segmentStartSeconds + this.delaySeconds;
@@ -908,7 +1040,7 @@ export class MseSource {
           // One call per fragment. Handing over a whole keyframe group at once is what this
           // splitting exists to stop — see Remuxer.fragmentise — so joining them back together
           // here would undo all of it.
-          for (const fragment of segment.video) {
+          for (const fragment of fragments) {
             await this.appendTo(this.videoOps, fragment, generation);
             if (this.generation !== generation || this.destroyed) break;
           }
@@ -947,6 +1079,7 @@ export class MseSource {
         // La tête vient peut-être d'atterrir : le départ retenu regarde si son image est là.
         this.startHold?.check();
         this.lastAppendAt = Date.now();
+        this.settleReopened();
 
         // Le premier envoi d'une ouverture en reprise : la source rend son avance entière, comme après
         // un saut (`HttpByteSource.focusOpening`). Sans effet si rien n'était retenu.
@@ -1050,6 +1183,8 @@ export class MseSource {
       }
     } catch (error) {
       if (this.destroyed) return;
+      // Une source reprise : rien ne s'y relit, et les reprises ne feraient que retarder la reconstruction.
+      if (this.sourceGone()) return this.announceLoss(errorText(error));
       // Une zone illisible (§93) : ni segment refusé ni panne réseau, et aucune reprise — relire le
       // même endroit relirait les mêmes zéros, trois fois. Ce qui est déjà là se joue ; la main
       // passe au lecteur serveur à la fin de ce qui est sûr.
@@ -1060,7 +1195,15 @@ export class MseSource {
       // Une lecture coupée par un saut : ce n'est pas un segment refusé, et il n'y a rien à
       // reprendre — le saut qui l'a coupée repositionne tout derrière.
       if (isReadAbandoned(error)) return;
+      // Le fichier n'est plus celui dont l'en-tête a été lu sur l'appareil (24/12/2026) : relire d'ici
+      // relirait avec l'ancien index. L'hôte rouvre au même endroit, sur le nouveau.
+      if (isFileReplaced(error)) {
+        this.handOver(this.anchor);
+        return;
+      }
       if (this.networkGaveUp) return;
+      // Tampon plein d'une image qu'aucun son n'accompagne : le vider et relire remplirait de même.
+      if (error instanceof DOMException && error.name === "QuotaExceededError" && this.handSilentTrack()) return;
       // Une coupure en pleine lecture (§97) : tenue, bornée par le temps — jamais l'échelle des
       // envois refusés, qui relançait la patience d'une minute à chaque reprise. Avant la première
       // image de ce pipeline, l'ouverture garde son chemin d'avant : l'hôte a le sien (35 s, §77/§78).
@@ -1086,6 +1229,33 @@ export class MseSource {
       const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
       this.callbacks.onError(`${detail} ${this.elementState()}`, isNetworkFailure(error) ? "network" : "playback");
     }
+  }
+
+  /**
+   * Le son copié s'arrête ici et l'image continue (24/12/2026) : une MediaSource ne joue que ce que ses
+   * deux tampons couvrent. L'hôte rouvre au même endroit, et la piste, retenue comme trop courte, y est
+   * ré-encodée avec son silence (`Remuxer.rememberMissingSound`). Faux : rien de tel, rien de fait.
+   *
+   * Une fin muette assez courte pour tenir dans le tampon n'arrive pas ici : le fichier est lu jusqu'au
+   * bout avant que la tête y soit, et `endOfStream` laisse l'image finir seule, comme avant.
+   *
+   * Une piste que rouvrir ne comblerait pas (`Remuxer.missingSoundFillable`) : en chemin, le silence n'est
+   * peut-être qu'un trou, que la lecture enjambe comme avant. Le fichier lu jusqu'au bout, plus rien ne
+   * viendra sous la tête : une erreur sans `stuck`, donc le lecteur ordinaire, sans reconstruction.
+   */
+  private handSilentTrack(): boolean {
+    if (!this.remuxer.copiedSoundMissing || this.stuck || this.destroyed || this.soundGivenUp) return false;
+    if (!this.remuxer.missingSoundFillable) {
+      if (!this.ended) return false;
+      this.soundGivenUp = true;
+      trace("le son s'arrête avant l'image, et la piste ne se ré-encode pas ici — la main au lecteur ordinaire");
+      this.callbacks.onError(`le son s'arrête avant l'image ${this.elementState()}`, "playback", { rebuildUseless: true });
+      return true;
+    }
+    this.remuxer.rememberMissingSound();
+    trace("le son s'arrête avant l'image — reconstruction avec la piste ré-encodée, complétée de silence");
+    this.handOver(this.seekState.intent?.target ?? this.anchor);
+    return true;
   }
 
   private async appendTo(queue: BufferQueue, data: Uint8Array, generation: number): Promise<void> {
@@ -1201,7 +1371,8 @@ export class MseSource {
    * reprise ordinaire.
    */
   private refillEvicted(): void {
-    if (this.evictionRefillQueued) return;
+    // Sans index, rien ne se relit au milieu du fichier — voir `retryReadNow`.
+    if (this.evictionRefillQueued || !this.remuxer.seekable) return;
     const now = Date.now();
     this.evictionRefills = this.evictionRefills.filter((at) => now - at < 60_000);
     if (this.evictionRefills.length >= EVICTION_REFILLS_PER_MINUTE) {
@@ -1244,8 +1415,14 @@ export class MseSource {
     return this.planner.budget;
   }
 
-  private get aheadTarget(): number {
+  get aheadTarget(): number {
     return this.planner.aheadTarget;
+  }
+
+  /** Ce que pèse le film au bout de l'avance, son compris, en bits par seconde ; `null` tant que rien n'est mesuré. */
+  get sceneBps(): number | null {
+    const image = this.videoRate.mean;
+    return image === null ? null : (image + (this.audioRate.mean ?? 0)) * 8;
   }
 
   /**
@@ -1443,6 +1620,7 @@ export class MseSource {
       })
       .catch((error) => {
         if (this.destroyed) return;
+        if (this.sourceGone()) return this.announceLoss(errorText(error));
         // Given the same second chance as a refused append, and for the same reason: a seek that
         // lands on a buffer operation the browser declines has lost nothing that cannot be read
         // again. Declaring playback over on the first one is what turned "one seek too many"
@@ -1461,6 +1639,8 @@ export class MseSource {
 
   private async performSeek(requested: number): Promise<void> {
     if (this.destroyed) return;
+    // La cible reste demandée : c'est là que l'hôte reconstruira (`position`).
+    if (this.sourceGone()) return this.announceLoss();
 
     // Un saut demandé remplace l'ouverture, il ne s'y ajoute pas. Sans cette ligne, sauter avant
     // que la tête ait été posée la ramènerait ensuite au point d'ouverture — le film repartirait
@@ -1519,6 +1699,7 @@ export class MseSource {
     // The loop breaks on the generation check, but only once whatever read it is awaiting comes
     // back. Moving the reader before then would corrupt it.
     await this.fillTask?.catch(() => {});
+    if (this.sourceGone()) return this.announceLoss();
     // Détruite pendant l'attente — une reconstruction pour un changement de piste, une passe au
     // lecteur serveur : cette source n'a plus rien à dire à l'élément, que le lecteur suivant est
     // en train d'ouvrir, et y écrire son ancienne cible le déplaçait (relu le 24/09/2026).
@@ -1721,12 +1902,251 @@ export class MseSource {
     this.guard.headPlaced(landing);
     this.video.currentTime = landing;
     this.guard.opened(landing, !this.startPaused);
-    this.armOpeningReassert(landing);
+    // Pas après une reconstruction (`reopen`) : l'élément n'a que son décodeur à rouvrir, et la position redemandée 0,08 s
+    // plus loin rallongeait la coupure en perdant l'instant exact (banc WebKit, 28/12/2026). L'horloge figée reste surveillée.
+    if (this.detachedAt === null) this.armOpeningReassert(landing);
+  }
+
+  /** Où en est la tête, et jusqu'où chaque tampon la couvre — ce qu'un changement de source regarde. */
+  get ends(): SourceEnds {
+    const head = this.anchor;
+    const end = (queue: BufferQueue | null) => {
+      const ranges = queue?.buffer.buffered;
+      if (!ranges) return head;
+      const i = rangeAround(ranges, head, 0.1);
+      return i >= 0 ? ranges.end(i) : head;
+    };
+    return { head, image: end(this.videoOps), sound: this.audioOps ? end(this.audioOps) : null };
+  }
+
+  /** Un changement de source se tenterait-il maintenant ? Jamais au milieu d'un saut, d'une coupure ou d'une panne. */
+  get canChangeSource(): boolean {
+    return this.canReloadSource && !this.networkHold && !this.outageHold;
+  }
+
+  /**
+   * Et recharger la position sur l'autre source ? Aussi pendant une coupure tenue : à l'arrêt, un segment allégé arrive bien
+   * avant les morceaux de l'original qui réessaient (22 s d'attente à 3 Mb/s, 28/12/2026). Le saut lève ces verrous.
+   */
+  private get canReloadSource(): boolean {
+    return (
+      !this.destroyed && !this.stuck && !this.changing && this.join === null && !this.networkGaveUp &&
+      !this.zones.zone && !this.sourceGone() && this.delaySeconds >= 0 && (this.appendsTraced > 0 ? this.pendingStart === null : this.opening)
+    );
+  }
+
+  /**
+   * Ouverte, et rien d'arrivé encore : un film de 64 Mb/s n'a pas reçu son premier segment en 48 s à 0,5 Mb/s, et tout changement de
+   * source était refusé jusque-là. Ni tampon à vider ni tête à déplacer : l'autre source prend la place, l'ouverture suit son cours.
+   * Pas une source refaite (`reopen`), qui a déjà la sienne.
+   */
+  private get opening(): boolean {
+    return this.filled && this.appendsTraced === 0 && this.detachedAt === null;
+  }
+  private filled = false;
+
+  /**
+   * Change la source des morceaux sans toucher à ce qui joue. La lecture en cours s'arrête, `choose`
+   * fait passer le lecteur de morceaux à l'autre source et rend le raccord ; le segment suivant le pose. `null` rendu par
+   * `choose` : rien ne change, la lecture reprend où elle en était. `hard` : plus d'avance à raccorder — la position est
+   * rechargée depuis la nouvelle source, comme un saut sur place.
+   */
+  async changeSource(choose: (ends: SourceEnds) => SourceJoin | null, hard = false): Promise<boolean> {
+    if (hard ? !this.canReloadSource : !this.canChangeSource || this.seekState.pending || this.video.seeking) return false;
+    this.changing = true;
+    const { generation, opening } = this;
+    let join: SourceJoin | null = null;
+    try {
+      this.remuxer.abandonReads();
+      await this.fillTask?.catch(() => {});
+      if (this.destroyed || this.sourceGone()) return false;
+      // Un saut demandé pendant l'attente repositionne tout lui-même : ce changement n'a plus d'objet.
+      if ((!hard || opening) && (this.generation !== generation || this.seekState.requested !== null)) return false;
+      join = choose(this.ends);
+      if (join) {
+        this.join = join;
+        this.readingHold = null;
+      }
+    } finally {
+      this.changing = false;
+    }
+    if (hard && !opening) {
+      if (join) void this.seek(this.seekState.intent?.target ?? this.anchor, "autre source");
+      return join !== null;
+    }
+    this.ended = false;
+    this.lastAppendAt = Date.now();
+    if (join) this.readUpTo = join.at;
+    else this.resumeReading();
+    void this.fill();
+    return join !== null;
+  }
+
+  /**
+   * Suspend la lecture, morceau en route compris, puis la reprend où elle en était. Le film presque arrêté sur un
+   * lien tombé, ce morceau ne vaut plus une demi-seconde d'image et retient dix-sept secondes la version qui le ferait repartir.
+   * Un changement de source accepté lève la suspension. Rend si elle est posée.
+   */
+  holdReading(held: boolean): boolean {
+    if (held) {
+      if (this.readingHold) return true;
+      if (!this.canReloadSource || !this.remuxer.seekable) return false;
+      this.readingHold = { at: Date.now(), generation: this.generation };
+      this.remuxer.abandonReads();
+      return true;
+    }
+    const hold = this.readingHold;
+    this.readingHold = null;
+    if (!hold || this.destroyed) return false;
+    this.lastAppendAt = Date.now();
+    // Un saut a tout repositionné entre-temps : il n'y a qu'à lire. Et la boucle coupée finit d'abord, son dernier morceau envoyé.
+    void Promise.resolve(this.fillTask).then(() => {
+      if (this.destroyed || this.readingHold) return;
+      if (this.generation === hold.generation && !this.changing) this.resumeReading();
+      void this.fill();
+    });
+    return false;
+  }
+  private readingHold: { at: number; generation: number } | null = null;
+  /** Depuis combien de temps la lecture est suspendue ; 0 : elle ne l'est pas. */
+  get readingHeldMs(): number {
+    return this.readingHold ? Math.max(1, Date.now() - this.readingHold.at) : 0;
+  }
+
+  /** Où le film en est, ou va être : la cible d'un saut pas encore arrivé, sinon la tête. */
+  get wantedHead(): number {
+    return this.seekState.requested ?? this.seekState.intent?.target ?? this.anchor;
+  }
+
+  /**
+   * Refait la source de l'élément à la position courante : une MediaSource neuve, avec les codecs du
+   * plan que rend `choose`, à la place de celle-ci. C'est la seule façon de changer le codec du son sur WebKit, dont les
+   * tampons n'ont pas `changeType`. Une coupure visible, donc courte : le premier segment doit déjà être en mémoire, et
+   * l'élément passe d'une source à l'autre en un seul chargement, sans rester vide entre les deux.
+   *
+   * `choose` place le lecteur de morceaux ; `null` : rien ne change, la lecture reprend. `adopt` reçoit la source neuve et
+   * son ouverture dans la même tâche : personne ne peut interroger celle-ci, détruite, entre les deux.
+   */
+  async reopen(choose: (at: number) => RemuxPlan | null, adopt: (next: MseSource, opened: Promise<void>) => void): Promise<boolean> {
+    const Source = sourceConstructor();
+    if (!Source || !this.canReloadSource) return false;
+    this.changing = true;
+    let plan: RemuxPlan | null = null;
+    let at = 0;
+    try {
+      this.remuxer.abandonReads();
+      await this.fillTask?.catch(() => {});
+      if (this.destroyed || this.sourceGone()) return false;
+      at = this.wantedHead;
+      plan = choose(at);
+    } finally {
+      this.changing = false;
+    }
+    if (!plan) {
+      this.resumeReading();
+      void this.fill();
+      return false;
+    }
+
+    const { video } = this;
+    const next = new MseSource(video, this.remuxer, plan, this.callbacks, Source);
+    next.inherit(this, at);
+    const oldUrl = this.objectUrl;
+    this.objectUrl = null;
+    this.destroy(true);
+    trace(`source refaite à ${at.toFixed(2)} s — ${plan.videoMimeType} + ${plan.audioMimeType ?? "aucun audio"}`);
+    // Un chargement ramène la vitesse à `defaultPlaybackRate` : posée là le temps de le faire, elle ne change pas.
+    const { playbackRate, defaultPlaybackRate } = video;
+    video.defaultPlaybackRate = playbackRate;
+    next.lowerCurtain();
+    const opened = next.open(at);
+    video.defaultPlaybackRate = defaultPlaybackRate;
+    if (video.playbackRate !== playbackRate) video.playbackRate = playbackRate;
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
+    adopt(next, opened);
+    // Le chargement a mis l'élément en pause sans le dire. Redemandée tout de suite, la lecture n'a jamais l'air arrêtée :
+    // un appui sur Pause pendant la coupure met bien en pause. Refusée faute de média, elle est relancée par la garde.
+    if (!next.startPaused) void video.play().catch(() => {});
+    return true;
+  }
+
+  /** Ce qu'une source refaite tient de celle qu'elle remplace : sa place, et les comptes de la séance. */
+  private inherit(from: MseSource, at: number): void {
+    this.detachedAt = performance.now();
+    this.pendingStart = at;
+    // Un départ encore retenu n'est pas une pause : personne n'a appelé `play()`.
+    this.startPaused = from.startHold?.holding ? from.startPaused : from.video.paused;
+    this.delaySeconds = from.delaySeconds;
+    this.lastPlayedAt = at;
+    // Ce lecteur a déjà joué : une coupure réseau se tient comme en pleine lecture (§97), pas comme à une ouverture.
+    this.clock.lastPlayingAt = from.clock.lastPlayingAt;
+    this.clock.frozenNudgesTotal = from.clock.frozenNudgesTotal;
+    this.ladder.recoveries = from.ladder.recoveries;
+    this.ladder.escalations = from.ladder.escalations;
+    this.lastStallReportAt = from.lastStallReportAt;
+    this.evictions = from.evictions;
+    this.evictionsAhead = from.evictionsAhead;
+    this.seeksServed = from.seeksServed;
+    this.joins = from.joins;
+    this.lastJoin = from.lastJoin;
+  }
+
+  /**
+   * La tête d'une source refaite est reposée sur du média : le passage est fait, comme un raccord. Demandé à chaque envoi, et
+   * au chien de garde : un élément publie parfois ses plages après l'envoi, et le suivant peut tarder sur un lien lent.
+   */
+  private settleReopened(): void {
+    const since = this.detachedAt;
+    if (since === null) return;
+    this.placePendingStart();
+    if (this.pendingStart !== null) return;
+    this.detachedAt = null;
+    const at = this.anchor;
+    this.lastJoin = { joinAt: at, headAt: at, holeMs: 0, gapMs: 0, tookMs: Math.round(performance.now() - since) };
+    this.joins += 1;
+    trace(`source refaite : tête reposée en ${this.lastJoin.tookMs} ms, à ${at.toFixed(2)} s`);
+  }
+
+  /**
+   * Tait ce que l'élément annonce pendant qu'il est vide, jusqu'à ce que la tête soit reposée : la barre retombait à 0:00,
+   * et une attente était comptée. Écouté en capture, donc avant tous les écouteurs de la page. `play`, `pause`, `error` et
+   * les sauts passent : ceux-là sont vrais.
+   */
+  private readonly curtain = (event: Event) => {
+    if (this.pendingStart !== null) event.stopImmediatePropagation();
+    else this.liftCurtain();
+  };
+  private lowerCurtain(): void {
+    for (const type of EMPTY_ELEMENT_EVENTS) this.video.addEventListener(type, this.curtain, true);
+  }
+  private liftCurtain(): void {
+    for (const type of EMPTY_ELEMENT_EVENTS) this.video.removeEventListener(type, this.curtain, true);
+  }
+
+  /**
+   * Un saut demandé pendant que l'élément était vide : il retient la position sans émettre `seeking`, et personne ne
+   * l'aurait servi. Un élément sans média n'est ailleurs qu'à zéro que si on l'y a mis.
+   */
+  private heedSeekWhileEmpty(): void {
+    if (this.detachedAt === null) return;
+    const asked = this.video.currentTime;
+    if (!(asked > 0)) return;
+    // L'élément émettra son `seeking` dès qu'il aura de quoi : c'est ce même saut.
+    this.seekState.expectOwnMove(asked);
+    void this.seek(asked, "demandé pendant la reconstruction");
+  }
+
+  /** La lecture coupée par un changement de source qui n'a pas eu lieu reprend où elle en était, comme après une coupure gardée. */
+  private resumeReading(): void {
+    // Rien d'arrivé : il n'y a ni endroit où l'on s'était arrêté, ni rien à retirer. Une reprise repartirait du début du film.
+    if (this.opening) return this.remuxer.seekTo(this.toFileClock(this.anchor));
+    this.remuxer.seekTo(this.readUpTo);
+    this.trimBeforeNextAppend = true;
   }
 
   /** Retire d'un tampon tout ce qui suit cet instant — voir `trimBeforeNextAppend`. */
   private async clearFrom(queue: BufferQueue, from: number): Promise<void> {
-    if (queue.buffer.buffered.length === 0 || this.source.readyState === "closed") return;
+    if (this.sourceGone() || queue.buffer.buffered.length === 0) return;
     const end = Number.isFinite(this.source.duration) ? this.source.duration + 1 : 1e9;
     if (from >= end) return;
     await this.removeRange(queue, Math.max(0, from), end).catch(() => {
@@ -1791,6 +2211,15 @@ export class MseSource {
     // Un saut, une reprise ou une destruction entre-temps a tout repositionné : rien à reprendre.
     if (this.destroyed || this.generation !== generation || this.networkGaveUp) return;
     this.networkHold = false;
+    // Sans index, aucun instant ne se rejoint : `seekTo` repartait du premier octet, et le film se
+    // relisait depuis le début sous une tête à une heure (24/12/2026). Le lecteur de fichier est resté
+    // où la coupure l'a pris : il continue de là. Le son ré-encodé, lui, a perdu sa lecture, et ne
+    // saurait la reprendre qu'en relisant tout : le lecteur ordinaire prend la suite.
+    if (!this.remuxer.seekable) {
+      if (!this.remuxer.diagnostics().transcodedAudio) void this.fill();
+      else this.callbacks.onError(`fichier sans index : le son ne se reprend pas après une coupure réseau ${this.elementState()}`, "playback", { rebuildUseless: true });
+      return;
+    }
     // `readUpTo` est déjà sur l'horloge du fichier : lui retirer le décalage repartait du groupe
     // d'avant quand la lecture s'était arrêtée pile sur une image clé — sous la tête, donc vidage.
     this.remuxer.seekTo(this.readUpTo);
@@ -1813,7 +2242,10 @@ export class MseSource {
    * nouvel essai de l'hôte au retour du réseau. Un lien lent livre ses morceaux : jamais ici.
    */
   private watchForOutage(): void {
-    if (this.networkGaveUp || this.stuck || this.destroyed || this.ended || this.clock.lastPlayingAt === 0) return;
+    if (this.networkGaveUp || this.stuck || this.destroyed || this.ended) return;
+    // Jamais joué : l'hôte borne l'ouverture d'un film, pas la réouverture après une coupure, qui restait figée jusqu'au retour du
+    // lien (123 s à 0,3 Mb/s, 28/12/2026). La même borne vaut alors, comptée depuis la naissance de ce pipeline.
+    if (this.clock.lastPlayingAt === 0 && (!this.callbacks.boundOpening || Date.now() - this.bornAt < NETWORK_OUTAGE_GIVE_UP_MS)) return;
     if (this.video.paused) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     const starved = this.lead < OUTAGE_STARVED_LEAD_SECONDS || (typeof this.video.readyState === "number" && this.video.readyState < 3);
@@ -1831,6 +2263,8 @@ export class MseSource {
   }
 
   private networkSilentMs(): number {
+    // Suspendue pour une version allégée, c'est elle qui attend : une vraie coupure se voit toujours, sur ses octets à elle.
+    if (this.readingHold) return Date.now() - Math.max(this.readingHold.at, diagArrivedAt());
     try {
       return (this.remuxer as { networkSilentMs?: () => number }).networkSilentMs?.() ?? 0;
     } catch {
@@ -1841,8 +2275,9 @@ export class MseSource {
   private async clear(queue: BufferQueue): Promise<void> {
     // « ended » n'empêche pas de retirer : la spécification rouvre la source d'elle-même. Refusé
     // jusqu'au 22/09/2026, ce qui laissait l'ancienne piste dans le tampon quand on changeait de
-    // langue une fois la fin du flux déclarée. Seule une source fermée n'a plus rien à vider.
-    if (queue.buffer.buffered.length === 0 || this.source.readyState === "closed") return;
+    // langue une fois la fin du flux déclarée. Seule une source fermée n'a plus rien à vider — la perte
+    // testée d'abord : lire `buffered` d'un tampon retiré lève.
+    if (this.sourceGone() || queue.buffer.buffered.length === 0) return;
     // A finite end rather than Infinity: it is what the specification's examples use and what
     // every implementation is exercised against.
     const end = Number.isFinite(this.source.duration) ? this.source.duration + 1 : 1e9;
@@ -1885,10 +2320,16 @@ export class MseSource {
     // A paused element is not stalled, and the frame it is showing is already on screen. Seeking
     // underneath it would move the picture for no reason and land the resume elsewhere.
     if (this.destroyed) return;
+    // Avant tout ce qui lit la tête : une source reprise l'a remise à zéro.
+    if (this.sourceGone()) {
+      if (!this.finished) this.announceLoss();
+      return;
+    }
     // Une zone illisible (§93) : la main est passée, ou elle passe quand la tête arrive au relais —
     // jamais une reprise au bout de ce qui est sûr, qui relirait la zone.
     if (this.zones.zoneHanded || (this.zones.zone && this.zones.checkZoneArrival())) return;
     if (!this.video.seeking && this.seekState.intent === null) this.lastPlayedAt = this.video.currentTime;
+    this.settleReopened();
     // Before anything returns early: a stall is exactly the case where every check below has
     // decided there is nothing to do, and that decision is what the log line has to show.
     this.watchForStall();
@@ -1897,7 +2338,9 @@ export class MseSource {
     if (this.networkGaveUp) return;
     // Handed to the host, which is rebuilding: another seek from here would only race it.
     if (this.stuck) return;
-    if (this.ended || !this.videoBuffer || this.video.paused) return;
+    // Le film fini, et pas seulement le fichier lu jusqu'au bout : sous les trente dernières secondes, une
+    // horloge figée n'était plus surveillée par personne (24/12/2026).
+    if ((this.ended && this.video.ended) || !this.videoBuffer || this.video.paused) return;
 
     const now = this.video.currentTime;
     // La tête a quitté sa place et vient d'être renvoyée : rien d'autre à faire à ce tour.
@@ -1912,12 +2355,18 @@ export class MseSource {
     if (this.pendingStart !== null) return;
     // On media: the only stall left is a clock that has stopped anyway, which is its own check.
     if (this.isBufferedAt(now)) return this.watchForFrozenClock(now);
+    // Tout est lu, et rien sous la tête : relire donnerait la même chose — sauf un son qui manque.
+    if (this.ended) {
+      this.handSilentTrack();
+      return;
+    }
 
     // A read is in progress, so media is on its way; whether it is on its way to the right place
     // is the read loop's own business, and it checks. Waiting on a clock instead would mean
     // guessing how long a segment takes to arrive — and guessing short, as a 4K file over a slow
     // link showed, means seeking again to the very place already being fetched.
     if (this.fillTask) return;
+    if (this.readingHold) return;
     // Une coupure tenue attend son prochain essai (§97) : une reprise relirait sur le même réseau
     // absent en vidant les tampons. La borne est `watchForOutage`.
     if (this.outageHold) return;
@@ -2160,6 +2609,11 @@ export class MseSource {
    * remplace cette méthode sur l'instance.
    */
   private recover(target: number): boolean {
+    // Rien à reprendre sur une source reprise : l'hôte reconstruit, l'échelle n'y est pour rien.
+    if (this.sourceGone()) {
+      this.announceLoss();
+      return true;
+    }
     return this.ladder.recover(target);
   }
 
@@ -2226,7 +2680,8 @@ export class MseSource {
   get lost(): boolean {
     // Or this source has handed over (`handOver`): open, but nothing left to try. The same answer
     // fits — build again at the head — and the host already knows how to give it.
-    return !this.destroyed && (this.stuck || this.source.readyState === "closed");
+    // Pas une source en train de s'ouvrir (`reopen`) : « closed » est alors son état normal.
+    return !this.destroyed && (this.stuck || this.sourceGone());
   }
 
   /**
@@ -2236,7 +2691,11 @@ export class MseSource {
    * donnée à `handOver`, qui peut être la cible d'un saut parti ailleurs plutôt que la tête.
    */
   get position(): number {
-    return this.stuck && this.handedOverAt !== null ? this.handedOverAt : this.video.currentTime;
+    if (this.stuck && this.handedOverAt !== null) return this.handedOverAt;
+    if (!this.sourceGone()) return this.detachedAt !== null ? this.wantedHead : this.video.currentTime;
+    // Une source reprise laisse l'élément à zéro : le geste en cours, sinon la dernière position jouée.
+    const head = this.video.currentTime;
+    return this.seekState.requested ?? this.seekState.intent?.target ?? this.pendingStart ?? (head > 0 ? head : this.lastPlayedAt);
   }
 
   /**
@@ -2303,9 +2762,12 @@ export class MseSource {
     };
   }
 
-  destroy(): void {
+  /** `handedOn` : l'élément passe tout de suite à une autre source (`reopen`), et c'est elle qui le recharge. */
+  destroy(handedOn = false): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.liftCurtain();
+    this.stopWaiting?.();
     this.guard.destroy();
     // Résolue, pas abandonnée : l'hôte qui l'attend revérifie et ne lance rien.
     this.startHold?.destroy();
@@ -2330,12 +2792,15 @@ export class MseSource {
     this.clock.openingGraceTimer = null;
     if (this.networkRetryTimer) clearTimeout(this.networkRetryTimer);
     this.networkRetryTimer = null;
+    if (this.lossTimer) clearTimeout(this.lossTimer);
+    this.lossTimer = null;
     this.video.removeEventListener("error", this.onElementError);
     this.source.removeEventListener("sourceclose", this.onSourceClosed);
     for (const [buffer, listener] of this.evictionListeners) buffer.removeEventListener("bufferedchange", listener);
     this.evictionListeners.length = 0;
     this.videoOps?.close();
     this.audioOps?.close();
+    if (handedOn) return;
 
     try {
       if (this.source.readyState === "open") this.source.endOfStream();

@@ -125,6 +125,23 @@ describe("chooseSubtitleTrack", () => {
     expect(chooseSubtitleTrack([forced, full], prefs(), "eng")).toBe(full);
   });
 
+  // Chasse aux défauts du 24/12/2026 : la première piste complète gagnait, commentaire ou SDH compris.
+  it("préfère la piste ordinaire au commentaire et aux malentendants, puis suit le drapeau du fichier", () => {
+    const always = prefs({ subtitleLanguage: "eng", subtitleMode: "Always" });
+    const sdh = track({ language: "eng", name: "English (SDH)" });
+    const flaggedSdh = track({ language: "eng", isHearingImpaired: true, isDefault: true });
+    const commentary = track({ language: "eng", name: "Commentary" });
+    const plain = track({ language: "eng", name: "English" });
+    const byDefault = track({ language: "eng", name: "English", isDefault: true });
+    expect(chooseSubtitleTrack([sdh, plain], always, "jpn")).toBe(plain);
+    expect(chooseSubtitleTrack([flaggedSdh, plain], always, "jpn")).toBe(plain);
+    expect(chooseSubtitleTrack([commentary, sdh], always, "jpn")).toBe(sdh);
+    expect(chooseSubtitleTrack([plain, byDefault], always, "jpn")).toBe(byDefault);
+    // Seule de sa langue, elle reste le choix ; et sans départage, l'ordre du fichier.
+    expect(chooseSubtitleTrack([commentary], always, "jpn")).toBe(commentary);
+    expect(chooseSubtitleTrack([plain, track({ language: "eng", name: "English" })], always, "jpn")).toBe(plain);
+  });
+
   it("n'affiche rien quand le compte dit rien", () => {
     expect(chooseSubtitleTrack([full, forced], prefs({ subtitleMode: "None" }), "eng")).toBeNull();
   });
@@ -159,6 +176,14 @@ describe("chooseSubtitleTrack", () => {
       const forcedEnglish = track({ language: "eng", name: "Forced", isForced: true });
       expect(chooseSubtitleTrack([forcedFrench, forcedEnglish], noLanguage("Default"), "eng")).toBe(forcedEnglish);
       expect(chooseSubtitleTrack([forcedFrench, arabic], noLanguage("Default"), "eng")).toBeNull();
+    });
+
+    it("« forcés seulement » non plus : ni l'anglaise sous du français, ni celle du doublage sous l'anglais", () => {
+      const forcedFrench = track({ language: "fre", name: "Forcés", isForced: true });
+      const forcedEnglish = track({ language: "eng", name: "Forced", isForced: true });
+      expect(chooseSubtitleTrack([forcedEnglish, forcedFrench], noLanguage("OnlyForced"), "fre")).toBe(forcedFrench);
+      expect(chooseSubtitleTrack([forcedFrench], noLanguage("OnlyForced"), "eng")).toBeNull();
+      expect(chooseSubtitleTrack([forcedFrench], noLanguage("OnlyForced"), null)).toBeNull();
     });
 
     it("« toujours » garde son sens", () => {

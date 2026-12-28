@@ -65,6 +65,9 @@ export interface Mp4Index {
 /** Ce qui fait échouer un MP4 que ce lecteur ne sait pas lire — et part au lecteur serveur. */
 export class Mp4Refusal extends Error {}
 
+/** L'avance d'une première image qu'on tolère : deux images de réordonnancement mal compensées, pas une coupe. */
+const MAX_LEAD_IN_US = 100_000;
+
 // ─── Lecture des boîtes ───────────────────────────────────────────────────────────────────────
 
 interface Box {
@@ -390,6 +393,7 @@ function describeVisual(bytes: Uint8Array, entry: Box): SampleEntryDescription {
     if (h > 0 && v > 0 && h !== v) {
       video.displayWidth = Math.round((width * h) / v);
       video.displayHeight = height;
+      video.pixelAspect = [h, v];
     }
   }
   const colour = readColour(bytes, boxes);
@@ -993,6 +997,13 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
   const starts = new Map<number, number>();
   const videoIndex = main?.index ?? null;
   const cues = videoIndex ? buildCues(videoIndex, indexes, starts) : [];
+  // Une coupe sans ré-encodage (`-ss … -c copy`) : le fichier garde les images d'entre l'image clé et la
+  // coupe, et sa liste de montage les met avant zéro. Un fMP4 ne sait pas dire un instant de décodage
+  // négatif — écrit quand même, il valait dix-huit milliards de milliards (24/12/2026). Décaler tout le
+  // fichier fausserait les sous-titres et la reprise ; le lecteur ordinaire, lui, suit la liste.
+  if (cues.length > 0 && cues[0].timeUs < -MAX_LEAD_IN_US) {
+    throw new Mp4Refusal(`MP4 : ${(-cues[0].timeUs / 1e6).toFixed(1)} s d'images avant le début du film (coupe sans ré-encodage) — refusé par ce lecteur.`);
+  }
 
   let firstOffset = Infinity;
   for (const index of indexes) for (let i = 0; i < index.offsets.length; i++) firstOffset = Math.min(firstOffset, index.offsets[i]);

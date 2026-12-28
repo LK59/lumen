@@ -26,12 +26,14 @@ export interface JellyfinMediaStream {
   IsExternal?: boolean;
   Codec?: string;
   VideoRangeType?: string;
+  BitRate?: number;
 }
 
 export interface JellyfinMediaSource {
   Id?: string;
   Size?: number;
   ETag?: string;
+  Bitrate?: number;
   Protocol?: string;
   IsRemote?: boolean;
   DefaultAudioStreamIndex?: number | null;

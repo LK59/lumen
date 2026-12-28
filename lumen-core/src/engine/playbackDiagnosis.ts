@@ -54,7 +54,10 @@ interface Interval {
   bytes: number;
   /** Requêtes seulement : le délai jusqu'aux en-têtes. */
   firstByteMs?: number;
+  /** Requêtes lues au fil de l'eau (`diagArriving`) : ce qui est arrivé, et quand. Absent : réparti sur toute la requête. */
+  parts?: Part[];
 }
+type Part = [at: number, bytes: number];
 
 /** Ce qu'on garde d'intervalles : deux minutes, assez pour une fenêtre de 30 s et une attente longue. */
 const KEPT_MS = 120_000;
@@ -90,6 +93,8 @@ interface Session {
   id: string;
   startedAt: number;
   intervals: Interval[];
+  /** Les requêtes en route lues au fil de l'eau : leurs octets comptent avant qu'elles finissent. */
+  arriving: Set<Interval>;
   samples: Sample[];
   /** Totaux de la séance. `busy` : l'union des intervalles de ce type, calculée à l'arrivée. */
   totals: Record<DiagKind, { count: number; ms: number; bytes: number; coveredUntil: number }>;
@@ -215,6 +220,7 @@ export function diagBegin(id: string): void {
       id,
       startedAt: now(),
       intervals: [],
+      arriving: new Set(),
       samples: [],
       totals: emptyTotals(),
       failedRequests: 0,
@@ -340,9 +346,9 @@ function prune<T extends { at?: number; to?: number }>(list: T[], at: number): v
   if (first > 0) list.splice(0, first);
 }
 
-function record(session: Session, kind: DiagKind, from: number, to: number, bytes: number, firstByteMs?: number): void {
+function record(session: Session, kind: DiagKind, from: number, to: number, bytes: number, firstByteMs?: number, parts?: Part[]): void {
   if (!(to >= from)) return;
-  session.intervals.push(firstByteMs === undefined ? { kind, from, to, bytes } : { kind, from, to, bytes, firstByteMs });
+  session.intervals.push(firstByteMs === undefined ? { kind, from, to, bytes } : { kind, from, to, bytes, firstByteMs, ...(parts?.length ? { parts } : {}) });
   prune(session.intervals, to);
   const total = session.totals[kind];
   total.count += 1;
@@ -368,12 +374,55 @@ export function diagNow(): number {
   return now();
 }
 
+/** Un corps de réponse lu au fil de l'eau. */
+export interface Arriving {
+  readonly parts: Part[];
+  received(bytes: number): void;
+  /** Finie. `whole` : reçue en entier, et comptée par `diagRequest` ; coupée, ce qui en est arrivé a tout de même pris le lien. */
+  end(whole: boolean): void;
+}
+
+/** À quel pas les arrivées se regroupent : bien plus fin que la plus courte fenêtre de mesure. */
+const PART_MS = 100;
+let arrivedAt = -Infinity;
+
+/** Quand le dernier octet lu au fil de l'eau est arrivé, de n'importe quelle requête (`Date.now()`). */
+export function diagArrivedAt(): number {
+  return arrivedAt;
+}
+
+/**
+ * Compte une réponse à mesure qu'elle arrive. Un morceau d'un Mio met dix-sept secondes à 0,5 Mb/s : compté
+ * fini, un lien qui venait de tomber gardait sa mesure d'avant, et la version choisie pesait 7 Mb/s (28/12/2026).
+ */
+export function diagArriving(sentAt: number, headersAt: number): Arriving {
+  const session = current;
+  const parts: Part[] = [];
+  const interval: Interval = { kind: "net", from: sentAt, to: headersAt, bytes: 0, firstByteMs: headersAt - sentAt, parts };
+  session?.arriving.add(interval);
+  return {
+    parts,
+    received: (bytes) => {
+      const at = now();
+      arrivedAt = Date.now();
+      interval.bytes += bytes;
+      const last = parts.at(-1);
+      if (last && at - last[0] < PART_MS) last[1] += bytes;
+      else parts.push([at, bytes]);
+    },
+    end: (whole) => {
+      if (!session?.arriving.delete(interval) || whole || interval.bytes === 0) return;
+      session.intervals.push({ ...interval, to: now() });
+    },
+  };
+}
+
 /** Une requête réseau terminée : ses trois instants, ses octets, et le temps du serveur s'il l'a dit. */
-export function diagRequest(sentAt: number, headersAt: number, endAt: number, bytes: number, serverMs: number | null): void {
+export function diagRequest(sentAt: number, headersAt: number, endAt: number, bytes: number, serverMs: number | null, parts?: Part[]): void {
   try {
     const session = current;
     if (!session) return;
-    record(session, "net", sentAt, endAt, bytes, headersAt - sentAt);
+    record(session, "net", sentAt, endAt, bytes, headersAt - sentAt, parts);
     const recv = session.recv;
     recv.bytes += bytes;
     recv.ms += Math.max(0, endAt - Math.max(headersAt, recv.coveredUntil));
@@ -500,6 +549,13 @@ function bytesIn(intervals: Interval[], from: number, to: number): number {
   let total = 0;
   for (const i of intervals) {
     if (i.kind !== "net" || i.to <= from || i.from >= to) continue;
+    if (i.parts) {
+      // Une liste compressée se lit dépliée : le poids sur le fil n'est connu qu'à la fin, et vaut pour toutes ses parts.
+      const read = i.parts.reduce((n, [, bytes]) => n + bytes, 0);
+      const inside = i.parts.reduce((n, [at, bytes]) => (at > from && at <= to ? n + bytes : n), 0);
+      total += read > 0 ? (i.bytes * inside) / read : 0;
+      continue;
+    }
     const length = i.to - i.from;
     total += length > 0 ? (i.bytes * (Math.min(i.to, to) - Math.max(i.from, from))) / length : i.bytes;
   }
@@ -532,7 +588,8 @@ export function diagLinkMeasure(windowMs = STALL_WINDOW_MS): LinkMeasure | null 
     if (!session) return null;
     const to = now();
     const from = Math.max(session.startedAt, to - windowMs);
-    return { bytes: bytesIn(session.intervals, from, to), receivingMs: receivingMs(session.intervals, from, to) };
+    const intervals = session.arriving.size === 0 ? session.intervals : [...session.intervals, ...[...session.arriving].map((i) => ({ ...i, to }))];
+    return { bytes: bytesIn(intervals, from, to), receivingMs: receivingMs(intervals, from, to) };
   } catch {
     return null;
   }

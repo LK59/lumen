@@ -122,6 +122,49 @@ describe("le silence devant le premier son", () => {
     expect(closed).toHaveBeenCalledTimes(1);
   });
 
+  it("comble un trou du milieu, et le son d'après retombe à son instant (24/12/2026)", async () => {
+    // L'encodeur compte ses échantillons : sans silence, tout ce qui suit partait 300 ms trop tôt.
+    const source = [...blocks(10, 0), ...blocks(10, 0.62)];
+    const onHole = vi.fn();
+    const out = await all(withLeadSilence(stream(source), 0, undefined, onHole));
+    let frames = 0;
+    for (const b of out) {
+      expect(Math.abs(b.timestampSeconds - frames / 48000)).toBeLessThan(1 / 48000);
+      frames += b.planes[0].length;
+    }
+    expect(frames).toBe(20 * 1536 + Math.round(0.3 * 48000));
+    expect(out.filter((b) => source.includes(b))).toEqual(source);
+    expect(onHole).toHaveBeenCalledTimes(1);
+    expect(onHole.mock.calls[0][1]).toBeCloseTo(0.3, 6);
+  });
+
+  it("des instants arrondis à la milliseconde, ou bousculés puis revenus, ne reçoivent aucun silence", async () => {
+    const rounded = blocks(2000, 3).map((b) => ({ ...b, timestampSeconds: Math.round(b.timestampSeconds * 1000) / 1000 }));
+    // « The Proposal » : un bloc daté 54 ms trop tôt, le suivant à sa place.
+    rounded[50] = { ...rounded[50], timestampSeconds: rounded[50].timestampSeconds - 0.054 };
+    const out = await all(withLeadSilence(stream(rounded), 3));
+    expect(out).toHaveLength(rounded.length);
+    out.forEach((item, i) => expect(item).toBe(rounded[i]));
+  });
+
+  it("une piste finie : le silence va jusqu'à chaque instant annoncé, et un son en retard ne le double pas", async () => {
+    const until = (s: number): DecodedAudio => ({ planes: Array.from({ length: 6 }, () => new Float32Array(0)), sampleRate: 48000, timestampSeconds: s });
+    const late = blocks(3, 1.99);
+    const onHole = vi.fn();
+    const out = await all(withLeadSilence(stream([...blocks(1, 0), until(1), until(2), ...late, until(3)]), 0, undefined, onHole));
+    expect(out.every((b) => b.planes[0].length > 0)).toBe(true);
+    let frames = 0;
+    for (const b of out) {
+      expect(Math.abs(b.timestampSeconds - frames / 48000)).toBeLessThan(1 / 48000);
+      frames += b.planes[0].length;
+    }
+    expect(frames).toBe(3 * 48000);
+    // Le bloc de 1,99 s est rogné de ce que le silence couvrait déjà ; les suivants passent tels quels.
+    const kept = out.filter((b) => b.planes[0][0] === 0.25);
+    expect(kept.map((b) => b.planes[0].length)).toEqual([1536, 1536 - 480, 1536, 1536]);
+    expect(onHole).not.toHaveBeenCalled();
+  });
+
   it("un décodeur qui ne rend rien ne rend rien", async () => {
     expect(await all(withLeadSilence(stream([]), 0))).toEqual([]);
   });

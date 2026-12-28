@@ -104,7 +104,7 @@ public class LumenController : ControllerBase
             reads = Guid.TryParse(claim, out var userId) && configuration.UserIds.Contains(userId);
         }
 
-        return new LumenSettings { Enabled = reads, Journal = configuration.Journal };
+        return new LumenSettings { Enabled = reads, Journal = configuration.Journal, Lighter = reads && configuration.Lighter };
     }
 
     /// <summary>
@@ -171,4 +171,9 @@ public class LumenSettings
     /// Les lectures de ce compte sont-elles journalisées ?
     /// </summary>
     public bool Journal { get; set; }
+
+    /// <summary>
+    /// Lumen peut-il passer à une version allégée quand le lien faiblit ?
+    /// </summary>
+    public bool Lighter { get; set; }
 }

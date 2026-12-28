@@ -155,6 +155,15 @@ describe("le débit mesuré", () => {
     expect(rate.bytesPerSecond).toBeCloseTo(2e6 * 0.5 + 4e6 * 0.5 - 0, -3);
   });
 
+  it("la moyenne, elle, ne penche pas : c'est le poids de la scène", () => {
+    const rate = new ByteRate();
+    expect(rate.mean).toBeNull();
+    rate.record(2e6, 2);
+    rate.record(2e6, 2);
+    rate.record(8e6, 2);
+    expect(rate.mean).toBeCloseTo(2e6);
+  });
+
   it("ignore un segment sans durée mesurable", () => {
     const rate = new ByteRate();
     rate.record(5e6, 0.05);

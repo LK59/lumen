@@ -24,7 +24,7 @@
  * Un échec ne coûte rien : l'ouverture lit l'en-tête elle-même, comme avant.
  */
 
-import { CHUNK_SIZE, holdsHandover, holdsPrepared, HttpByteSource } from "../engine/byteSource";
+import { holdsHandover, holdsPrepared, HttpByteSource, readZones } from "../engine/byteSource";
 import { keptRangeAt } from "../engine/matroska";
 import { mediaHeaderKey, openMediaFile } from "../engine/mediaFile";
 import { trace } from "../engine/trace";
@@ -106,12 +106,7 @@ export async function warmHeader(file: HeaderWarmupFile, controller: AbortContro
         // l'un après l'autre par le son puis par l'image, soit 0,9 s à 40 ms de latence. Bornée : un
         // groupe d'images très long ne fait pas télécharger des dizaines de mégaoctets depuis une fiche.
         const zone = keptRangeAt(parsed, resume, parsed.tracks.find((t) => t.type === "video")?.number, 0);
-        if (zone) {
-          // Un morceau avant : le son s'amorce une grappe plus tôt que l'image.
-          const first = Math.max(0, Math.floor(zone.from / CHUNK_SIZE) - 1);
-          const last = Math.min(Math.floor(Math.min(zone.to, source.size - 1) / CHUNK_SIZE), first + RESUME_ZONE_CHUNKS - 1);
-          await Promise.all(Array.from({ length: last - first + 1 }, (_, i) => source.read((first + i) * CHUNK_SIZE, 1)));
-        }
+        if (zone) await readZones(source, [zone], RESUME_ZONE_CHUNKS);
         if (signal.aborted) return;
       }
       trace(`fiche : en-tête et index préparés en ${Date.now() - startedAt} ms`);

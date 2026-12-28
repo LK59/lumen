@@ -66,6 +66,27 @@ function delimitedSpans(text: string, open: string, close: string, second?: stri
   return spans;
 }
 
+/**
+ * Un texte ASS sans ses dessins : ce qui suit un bloc `{\p1}` (ou un autre chiffre non nul) jusqu'au bloc `{\p0}`
+ * est une suite de commandes vectorielles (« m 0 0 l 100 0 … »), pas des mots. Elles s'affichaient telles quelles
+ * et, deux lignes au plus tenant à l'écran, chassaient la vraie réplique (24/12/2026). `\pos` et `\pbo` ne sont
+ * pas suivis d'un chiffre ; dans un bloc, le dernier `\p` l'emporte. Les blocs restent : la position s'y lit.
+ */
+function withoutDrawings(text: string): string {
+  if (!text.includes("\\p")) return text;
+  let out = "";
+  let at = 0;
+  let drawing = false;
+  for (const [start, end] of delimitedSpans(text, "{", "}")) {
+    if (!drawing) out += text.slice(at, start);
+    const block = text.slice(start, end);
+    out += block;
+    at = end;
+    for (const m of block.matchAll(/\\p(\d+)/g)) drawing = Number(m[1]) > 0;
+  }
+  return drawing ? out : out + text.slice(at);
+}
+
 /** Le texte sans ces plages — ce que rendait `replace(expression, "")`. */
 function withoutSpans(text: string, spans: readonly [number, number][]): string {
   if (spans.length === 0) return text;
@@ -167,5 +188,5 @@ export function subtitleText(raw: string, codecId: string): string {
   }
   const fields = raw.split(",");
   const text = fields.length > 8 ? fields.slice(8).join(",") : raw;
-  return stripSubtitleMarkup(text.replace(/\\N/gi, "\n").replace(/\\h/gi, " "), { allBraces: true }).trim();
+  return stripSubtitleMarkup(withoutDrawings(text).replace(/\\N/gi, "\n").replace(/\\h/gi, " "), { allBraces: true }).trim();
 }

@@ -37,6 +37,9 @@ export interface MseCallbacks {
    *
    * `kind` is what makes that decision possible. A network failure is not a reason to give up on
    * this path — it is a reason to wait, because every other path needs the same network.
+   *
+   * `facts.rebuildUseless` : rouvrir ce fichier ici ferait la même chose, ou reprendrait le film à zéro (un son qui
+   * s'arrête avant l'image et ne se ré-encode pas, un fichier sans index). L'autre lecteur, tout de suite.
    */
   onError: (message: string, kind?: "network" | "playback", facts?: Record<string, unknown>) => void;
   /**
@@ -66,6 +69,11 @@ export interface MseCallbacks {
    * are already under way, and this is how anyone learns afterwards what they were up against.
    */
   onStall?: (facts: Record<string, unknown>) => void;
+  /**
+   * Un pipeline qui n'a encore rien joué se borne aussi (`watchForOutage`). Avec la bascule fluide seulement : sans elle, un hôte
+   * garde la patience qu'il connaît, et borne lui-même ses ouvertures.
+   */
+  boundOpening?: boolean;
 }
 
 /**

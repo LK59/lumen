@@ -48,6 +48,29 @@ describe("playbackDiagnosis", () => {
     d.diagEnd("s1");
   });
 
+  it("lue au fil de l'eau, une requête en route mesure déjà le lien ; finie, elle n'est pas comptée deux fois", async () => {
+    const d = await load();
+    d.diagBegin("s1");
+    // 60 Mb/s pendant quatre secondes, puis 0,5 : un morceau d'un Mio en route depuis deux secondes.
+    clock = 5_000;
+    d.diagRequest(1_000, 1_020, 5_000, 30_000_000, null);
+    const arriving = d.diagArriving(5_000, 5_020);
+    for (clock = 5_500; clock <= 8_000; clock += 500) arriving.received(31_250);
+    clock = 8_000;
+    const now = d.diagLinkMeasure(2_000)!;
+    expect((now.bytes * 8) / now.receivingMs / 1000).toBeCloseTo(0.5, 1);
+    arriving.end(true);
+    d.diagRequest(5_000, 5_020, 8_000, 187_500, null, arriving.parts);
+    expect(d.diagLinkMeasure(2_000)).toEqual(now);
+    // Coupée, ce qui en est arrivé a tout de même pris le lien.
+    const cut = d.diagArriving(8_000, 8_020);
+    clock = 9_000;
+    cut.received(60_000);
+    cut.end(false);
+    expect(d.diagLinkMeasure(1_000)!.bytes).toBe(60_000);
+    d.diagEnd("s1");
+  });
+
   it("dit « réseau » quand la chaîne a surtout attendu ses octets", async () => {
     const d = await load();
     d.diagBegin("s1");

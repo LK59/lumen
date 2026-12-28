@@ -18,6 +18,7 @@ that produced a rule are described by what they contain, not named.
 - [Path selection](#path-selection)
 - [The remux pipeline](#the-remux-pipeline)
   - [MSE delivery](#mse-delivery)
+  - [Changing the source while the film plays](#changing-the-source-while-the-film-plays)
   - [Unreadable stretches in a file](#unreadable-stretches-in-a-file)
 - [Audio](#audio)
 - [Black bars baked into the file](#black-bars-baked-into-the-file)
@@ -171,8 +172,8 @@ group of pictures takes 15 to 56 ms, against about 2 500 ms to download it (meas
 engine was extracted from).
 
 **What is out of scope.** Sending the picture to a television (AirPlay, Chromecast), offline downloads, the
-controls, the resume point, the "next episode" screen and any lighter version for a slow link belong to the
-host. A MediaSource stream cannot be sent to a television, so a host that casts does it with its other
+controls, the resume point, the "next episode" screen and the making of a lighter version for a slow link belong to the
+host; the engine only joins the one it is given. A MediaSource stream cannot be sent to a television, so a host that casts does it with its other
 player.
 
 **Origin.** The engine comes from a self-hosted streaming application, where it ran as the default player
@@ -201,7 +202,7 @@ plain requests with no extra header.
 | `build` | `string` (default `"dev"`) | The name of the code that is running. What the engine remembers about a browser (a form of AAC it refused, for instance) is only valid for that code: an update may lift the refusal, and must try again. |
 | `requestHeaders` | `() => Record<string, string>`, or `null` | The headers the server requires on every request for the file and for subtitle files; for Jellyfin, `Authorization: MediaBrowser Token="…"`. Called on **every** request, so a renewed token is picked up by the next one. `Range` stays the engine's: its own headers are applied after the host's and cannot be overwritten. A host function that throws does not become the failure: the request leaves without the extra headers and the server answers. |
 | `sessionEnded` | `(res: Response) => boolean`, or `null` | Asked on a 401 only: does this response mean access has ended (session expired, token revoked)? True: playback stops without asking again (`SessionEnded`), and sending the viewer to a login screen is the host's job. False or absent: the 401 is a server refusal like any other. May be called several times for one expiry, since each range in flight discovers it. |
-| `linkShaper` | `LinkShaper`, or `null` | A throttled link, to measure the player on a slow or cut connection without touching the network. `gate()` throws to fail the request about to leave (a cut); `transfer(bytes, headersAt, signal)` waits for as long as the received body would have taken to arrive, and throws if the cut happened meanwhile. For benches. |
+| `linkShaper` | `LinkShaper`, or `null` | A throttled link, to measure the player on a slow or cut connection without touching the network. `gate()` throws to fail the request about to leave (a cut); `transfer(bytes, headersAt, signal)` waits for as long as the received body would have taken to arrive, and throws if the cut happened meanwhile. An optional fourth argument, `onBytes(bytes)`, lets it say what has arrived since the last call while it waits. For benches. |
 | `rangeRefused` | `(status: number) => void`, or `null` | The server answered a range with something other than the range (a 403, a 500). For the engine this is a failure like a cut: it asks again, then waits for the network to come back. A host with another player at hand may prefer not to wait, because a server that says "no" is not an absent network. It is told here and decides; nothing changes inside the engine. |
 
 The Jellyfin bridge sets `build`, `requestHeaders` (the token read from the web client on each request, never
@@ -217,13 +218,14 @@ The test page sets `requestHeaders` only, when a token is given.
 | `probePlaybackPath(options)` | Opens the URL, reads the header and decides. Resolves with a `PathProbe`, or **rejects with the reason** this path cannot carry the file. |
 | `PathProbe` | `start(video)` attaches the pipeline to a `<video>` element and resolves with a `RemuxPlayback`; `discard()` releases the connection, the decoder and the encoder for a caller that asked and then changed its mind; `audioTracks` and `audioTrack` give the file's audio tracks in file order and the one the probe opened on, known before `start`. |
 | `RemuxPlayback` | The playing pipeline: `seek(seconds)`, `position`, `audioTracks`, `currentAudioTrack`, `requestAudioTrack(n)`, `canCarryAudio(n)`, `subtitleTracks`, `selectSubtitleTrack(n)`, `subtitleAt(t)`, `openingHold()`, `lost`, `diagnostics`, `destroy()`. |
-| `RemuxPlaybackOptions` | `streamUrl` and `startSeconds` are required, with `onError(message, kind?, facts?)` where `kind` is `"network"` or `"playback"`. Optional: `knownSize` (spares the opening its `HEAD` round trip), `fileVersion` (names the remembered header together with the URL, so a file replaced under the same address is not demuxed with the index of the old one; the bridge passes the media source's ETag), `videoRangeType`, `audioPreferences`, `audioTrackNumber`, `pickAudioTrack`, `onViable`, `startPaused`, `dialogue`, `onWarning`, `onStarting`, `onStall`, `onUnreadableZone`, `disk`. |
+| `RemuxPlaybackOptions` | `streamUrl` and `startSeconds` are required, with `onError(message, kind?, facts?)` where `kind` is `"network"` or `"playback"`. Optional: `knownSize` (spares the opening its `HEAD` round trip), `fileVersion` (names the remembered header together with the URL, so a file replaced under the same address is not demuxed with the index of the old one; the bridge passes the media source's ETag), `videoRangeType`, `audioPreferences`, `audioTrackNumber`, `pickAudioTrack`, `onViable`, `startPaused`, `dialogue`, `onWarning`, `onStarting`, `onStall`, `onUnreadableZone`, `disk`, and two that are off unless named: `fluid` (below) and `prepare` (an opening prepared while another player still plays). |
 | `PlayerTrack`, `PlayerWarning`, `DialogueMode`, `TrackPreferences` | Types: a track as a menu sees it, a warning as a code and not a sentence (`noIndexSeek`, `noIndexAudio`, `audioTrackRefused`; the host says it in the viewer's language), the dialogue enhancement mode (`"off"`, `"on"`, `"strong"`), the account's track preferences. See [Track selection](#track-selection). |
 | `NetworkUnavailable`, `SessionEnded` | The two errors that say nothing about the file. See below. |
 | `takePceCopyRefusal(message?)`, `notePceCopyWorked()` | The host's side of one audio rule: an AAC track copied as it is that the browser refuses before the first picture is reopened once, decoded. See [Audio](#audio). |
 | `ExternalSubtitleTrack`, `ExternalSubtitleSource` | Subtitles in a file beside the film. See [Subtitles in the engine](#subtitles-in-the-engine). |
 | `traceText()`, `traceRecent()`, `traceElapsed()` | The journal of an opening, in memory and bounded: every question put to the browser and its answer. |
 | `subscribeNetworkTrouble(listener)`, `networkUnstable()` | The state of the network as the file's requests see it: a range is being retried, or the browser says it is offline. A notification only, so that a frozen picture during retries is not mistaken for slowness. |
+| `FluidSwitch`, `lighterMaxWidth`, `diagBegin` / `diagEnd` / `diagLinkMeasure` | Optional, for a playback opened with `fluid: true`. See [Changing the source while the film plays](#changing-the-source-while-the-film-plays). The host opens a measuring session with `diagBegin`: without one the link is never measured. |
 | `warmPlayerDecoders()` | Optional. Downloads ahead of any film, without running them, the WebAssembly decoders a first film would otherwise wait for (libFLAC, and the FFmpeg modules for AC-3/E-AC3/DTS and TrueHD with their worker, about 720 KB gzipped). Not in data-saver mode. A failure costs nothing: playback loads them itself. |
 | `scheduleHeaderWarmup(file, delayMs?)` | Optional. Reads a file's header and index before anyone asks to play it. See below. |
 
@@ -244,7 +246,8 @@ Two options exist for hosts whose server names things differently from the file:
 
 ### Three rules
 
-All three are shown in `test-page/index.html`.
+All three are shown in `test-page/index.html` and in `examples/player.ts`, which is the one to copy. What changes from one version
+to the next is in [`INTEGRATORS.md`](INTEGRATORS.md).
 
 1. **Seeks go through `playback.seek()`, not `video.currentTime`.** The engine has to move its reader to
    the right place in the file before the element can land anywhere. See [Seek lifecycle](#seek-lifecycle).
@@ -333,6 +336,21 @@ failure costs nothing: the opening reads the header itself, as before.
 
 The same function serves to prepare a next episode: nothing in the engine is specific to a detail page.
 The Jellyfin bridge schedules it for the title on screen (not on television clients).
+
+### Opening ahead of time
+
+A probe may be made while the film still plays in another player, for a `start` a few seconds away: the plugin does it when it
+takes a film back from the regular player. With `prepare: AbortSignal`, the probe also reads the start of the film at
+`startSeconds`: from one chunk before the opening keyframe to the first keyframe past 8 s (`PREPARED_ZONE_S`), 24 MiB at most,
+two chunks at a time so the player on screen keeps its share of the link. When the sound is re-encoded, the audio
+reader starts just before the opening keyframe, hence from the previous index entry, and reads that whole group of pictures
+(20 MB in places on the bench film): it is read ahead too, last, with what is left of the 24 MiB. Not first: priming the
+audio encoder needs the opening group, and gives up after 8 s. Readahead stays off until `start`. `readShare()` on
+the probe says how much of it is in memory, 0 to 1. Aborting the signal before `start` closes the source at once, requests in
+flight included; after `start` it does nothing. Without `prepare` the opening is unchanged, and `readShare()` is 1.
+
+Bench of 2026-12-28, 12.5 Mb/s film on a 30 Mb/s link: about 20 MB lie between the opening keyframe and the first picture,
+and an ordinary opening asks for three ahead of time. The picture stood still for 3.5 to 9 s.
 
 ### What exists and the Jellyfin plugin does not use
 
@@ -681,6 +699,8 @@ Further rules:
   times in 2.3 s (2026-11-18). A `401` the host recognises as an ended session (`sessionEnded`
   hook, see [The host contract](#the-host-contract)) raises `SessionEnded`: treated as an outage,
   it gave endless rebuilds and never the way back to signing in (2026-09-23).
+- **A `404` or `410` on every attempt is a missing file**, raised as such: the film deleted while it played used to be a lost
+  network, waited for 48 s.
 - **A closed source sends nothing.** A read or a readahead arriving after `close` (a fill loop
   finishing its turn, a late `warm`) used to start a request nobody listened to.
 
@@ -688,10 +708,11 @@ The byte source also measures how long the network has delivered nothing while s
 asked of it (`networkSilentMs`), which bounds an outage in the middle of playback; a paused film, a
 full buffer or a read served from memory are not a silence.
 
-The body is still read in one piece and counted once arrived: the slow-link measure
-(`meterOpeningRequest`, `src/support/slowLink.ts`) counts finished chunks. A streaming reader
-(`readCounted`, same file) is kept, tested and not wired, since it changed how every opening
-receives its bytes for a precision the finished chunks already give (2026-10-12).
+The body is read in one piece and counted once arrived: the slow-link measure
+(`meterOpeningRequest`, `src/support/slowLink.ts`) counts finished chunks. The streaming reader
+(`readCounted`, same file) serves only a playback opened with `fluid: true`, once it has started
+(`HttpByteSource.countArrivals`): the bytes returned are the same, but a link that has just dropped is seen in two
+seconds instead of the seventeen a 1 MB chunk takes at 0.5 Mb/s (2026-12-28). An opening never uses it.
 
 ### `ebml` / `matroska`: header and index
 
@@ -788,6 +809,11 @@ nearly, when nothing needs doing.
   `tx3g` → `S_TEXT/UTF8`. Anything else keeps its four-character code (`V_MP4/encv`,
   `A_MP4/alac`…) so the refusal names it. Colour information (`colr`, `mdcv`, `clli`) and pixel
   aspect ratio (`pasp`) land where Matroska's `Colour` and display size are.
+- **Pixels that are not square are said to the browser** (`pixelAspectOf`: a `pasp` box and the `tkhd` width). A 720 × 576 DVD
+  shown at 1024 × 576 came out squashed when the stream itself did not carry the ratio. Under 4 % off square it is a rounding;
+  a display size in an unknown unit, or of a picture to be cropped, is not used.
+- **A cut made without re-encoding** (`-ss … -c copy`) keeps pictures before zero, by more than 0.1 s: refused by name, since a
+  fragmented MP4 cannot carry a negative decode time.
 - **Channel counts come from the codec records**, not the sample entry: ETSI TS 102 366 fixes
   `channelcount` at 2 in `ac-3`/`ec-3` entries, so a 5.1 is read from `dac3`/`dec3` (including
   the channels a dependent substream adds); AAC from its AudioSpecificConfig, the entry remaining
@@ -1270,7 +1296,79 @@ described in [Loss and rebuild](#loss-and-rebuild). What belongs to the reading 
   25 s request timeout). Network back before the bound: a read still waiting resumes at once; after
   failed reads, the next retry re-reads from where it stopped, with no rebuild. Before the first
   `playing`, the opening keeps the earlier path (the kept buffer if there is lead, otherwise the
-  refused-append count, which ends in `onError(…, "network")`).
+  refused-append count, which ends in `onError(…, "network")`). With `fluid: true`, a pipeline that has still played nothing 48 s
+after its creation falls under the same bound (2026-12-28): a reopening on a link that had dropped stayed frozen for as long as the link did.
+
+### Changing the source while the film plays
+
+A playback opened with `fluid: true` can move from the file to a lighter version of it, and back, without a new player or a new
+`MediaSource`. Without the option nothing below exists, and the engine is byte for byte the one described elsewhere.
+
+| Module | Role |
+|---|---|
+| `fluidPolicy.ts` | when to prepare, switch, hand back, return. Pure: no clock, no network |
+| `fluidSwitch.ts` | measures the link, asks the host for the lighter version (`FluidHost.negotiate`), carries the decisions out |
+| `lightSession.ts`, `lightSegments.ts` | read the server's fMP4 HLS segments and rewrite each track alone with the engine's muxer; samples are not modified |
+| `dualReader.ts` | hands `MseSource` its segments, from the file or from the lighter version (`segmentReader.ts`) |
+| `mseJoin.ts` | where the two sources meet |
+
+- **Prepared early, taken late.** The join is at the end of what is loaded: nothing already received is thrown away, and the
+  original plays to its last frame. It takes at least twelve seconds of lead to make it in time.
+- **The lead is right against the measurement.** Between two chunks the link measures nothing; a lead that stays full cancels
+  the preparation, a lead that melts confirms it.
+- **An outage prepares too.** Under fifteen seconds of lead with nothing received, the lightest version is asked for without
+  waiting to measure, and the read-ahead in flight is dropped. A 25 s outage followed by 3 to 4 Mb/s froze the film for 14 to 27 s;
+  now 0 to 3 s.
+- **A drop right after the opening does not wait for a lead that never came** (28/12/2026). Four seconds without a byte
+  count as silence even then, and an opening or a reopening that has shown nothing for 8 s asks for the lighter version. Once the film is
+  nearly stopped (3 s of lead) on a link carrying less than a quarter of the file, the original is suspended, chunk in flight included
+  (`FluidPort.suspendOriginal`, `MseSource.holdReading`): that chunk held the link for up to seventeen seconds. It resumes where it was if the
+  link recovers.
+- **A film opened on a very weak link starts in the lighter version** (28/12/2026). It never started: at 0.5 Mb/s a heavy film had no
+  first segment after 48 s, and a change of source was refused until then. It is now allowed as soon as reading has begun
+  (`MseSource.opening`): nothing to empty, no head to move, and the presentation delay the file has not given yet is fixed in advance
+  (`Remuxer.settleDelay`). A start being held (`openingHold`) is not a pause. When almost nothing has come in 8 s, the lightest step is
+  asked for at once, and a version lost to an outage is asked for again at the same step. Before those 8 s, silence proves
+  nothing: a server waking up looks the same (`FluidPolicy.led`).
+- **One small range at a time until the link has shown something** (`HttpByteSource.openWarily`). A proxy may accept megabytes in
+  advance, and nothing the page cancels takes them back out of its queue: the lighter version waited behind six chunks of the file. A
+  128 KB range received at 3 Mb/s, counted from the response headers, gives whole chunks back; 8 Mb/s gives the read-ahead back, and so
+  does the first picture. The cost is one round trip.
+- **What the opening made of the link is forgotten when the film starts** (`FluidPolicy.started`): an opening always measures low, and a
+  20 Mb/s film on a 24 Mb/s link went to the lighter version in its third second.
+- **Not covered**: a link that collapses a second after a fast opening (the read-ahead is already in the proxy's queue), and an opening
+  whose header and index still have to come over such a link, before any switch exists.
+- **A short dip does not lower the picture** when the lead covers it: if the link carries the file again before the join, the
+  prepared version waits and the original goes on. After a longer dip, the first try at the file comes after 15 s instead of 40.
+- **Not without `changeType`** (`buffersChangeType`): `playback.fluid` stays `null` there. The picture froze, then the source was lost
+  (WebKit on Linux, 28/12/2026). `ManagedSourceBuffer` is asked first: on iPhone, `SourceBuffer` answers no.
+- **A source the reader has adopted is never closed under it**, however late its first segment is.
+- **The return is proven first**: eight seconds of the file are read beside the lighter version, and must arrive 1.3 times
+  faster than they play. Those bytes are then the first ones played. A return that does not last doubles the next wait.
+- **The audio keeps its codec**: copied by the engine, it is asked for as a copy; re-encoded by the engine, it is asked for in AAC.
+  WebKit cannot change audio codec inside a buffer: the source has to be rebuilt (`FluidPort.needsRebuild`, `rebuild`), a short visible
+  cut taken once the lead is nearly played out (see below). The codec then stays AAC up to the return to the file. When the host says that the
+  original sound does not fit (`SoundTooHeavy`), the same version is asked for in AAC at once. A version that will never suit
+  this player (`LightUnfit`) is asked for once, not again a minute later.
+- **While a lighter version plays, its segments decide.** Two in a row slower than they play, or one awaited for over 6 s (4 when the film is nearly stopped), with less
+  than 15 s of lead: a lighter step is prepared, chosen on the last segment (`recentBps`). Going up a step takes 20 s since the last change,
+  12 s of lead and a median of three segments (`sustainedBps`) that carries at least 1.5 times more (`nextHeavier`); a relapse within a minute
+  doubles the wait, up to ten minutes, until the file itself has played again.
+- **Four fixed steps on a very slow link** (`lighter.ts`): 1.5, 1, 0.6 and 0.35 Mb/s, at 720p, 480p, 360p and 240p. A first
+  switch asks for half of what the link delivers, never less than 1.5 unless a segment at 1.5 is proven not to arrive in time, or the film is
+  nearly stopped on a link measured below 1.2 Mb/s (`firstLighter`); below that, each step must fit in 80 % of the
+  measured rate, and the sound becomes stereo AAC at 128, 96 or 64 kb/s (`lighterAudioBps`), what it gives up going to the picture.
+
+- **A rebuild swaps the `MediaSource` under the same element** (`MseSource.reopen`), at the exact position, keeping speed, volume and
+  pause. The old source plays until the first segment of the next one is in memory; going back to the file waits for the playhead to
+  reach the keyframe already read. Meanwhile `video.currentTime` reads 0 and the element's `abort`, `emptied`, `timeupdate`,
+  `durationchange` and `waiting` are kept from the page. **A host reads `playback.position`, never the element's clock**: it stays
+  the film's, counts a seek asked for during the cut, and survives a rebuild that fails (reported through `onError`, with `lost` false).
+- **What is on screen is not what is loading** (`FluidSwitch.live()`): the join comes several seconds before its picture. `live()` gives the
+  version on screen, its real bitrate and size, what the link is carrying, and what comes next. `LinkShaper` throttles both sources.
+
+Measured in Chromium and Firefox behind a throttled link (28/12/2026). WebKit on Linux has neither `changeType` nor the audio
+encoder, so nothing here proves Safari: in Lumen the rebuild is covered by unit tests against a simulated element, not by a real one.
 
 ### Unreadable stretches in a file
 
@@ -1382,7 +1480,7 @@ Copyable codecs are the ones `audioCodecString` can name in an MP4 (`mp4a.40.x`,
 
 Software decoders: FFmpeg 7.1.6's AC-3, E-AC-3 and DTS decoders compiled to WebAssembly (`src/engine/ac3dts/ac3dts-wasm.mjs`, lazily loaded, wrapped by `ac3dts/ac3dtsCore.ts`), run by the same worker script as the TrueHD module but in a worker instance of its own (one worker per module, `truehd/truehdDecoder.ts`: a film with only AC-3 never loads the TrueHD one); libFLAC (`flacOpener` in `ownAudio.ts`, package `@wasm-audio-decoders/flac`); the browser's own `AudioDecoder` for mono and stereo Opus and for an AAC with a PCE on Chromium. Packets come from the engine's own container reader (`audioDemux.ts`), the one that already serves the picture, so nothing is read twice and there is a single idea of "second 1 234" in the file. `ownAudio.ts` can also open MP3 (browser decoder) and PCM (a byte conversion, `pcmOpener`), but the engine never asks it to: neither is in `transcodableAudio`, nor copied (`audioCodecString`), so such a track is refused like MP2 and Vorbis; only `benches/audio-ref-bench.spec.ts` decodes PCM.
 
-`audioDemux.ts` reproduces, on purpose, the behaviour of the demuxer it replaced so that the delivered sound stayed identical: the starting packet is the last one whose timestamp is at or before the time asked for (the first of the track when asking before it), frames of a laced block are spread over the block's duration, the decoded clock is accumulated over the durations returned and re-aligned only when it drifts by a frame. One thing differs, on purpose: while looking for its starting point after a seek, it gives up on a track that returns nothing for `GIVE_UP_S` (45 s of file) and returns the last packet seen, instead of reading to the end of the file. The symptom that asked for it: a seek past the last frame of a dub shorter than the film re-read the whole file (18.9 GB for one film). Once started, never: a hole in the middle of a track is crossed. AC-3, E-AC-3 and DTS packets go to the worker in batches of a quarter of a second (`BATCH_S`): one message per AC-3 frame (32 ms) was thirty round trips per second of sound.
+`audioDemux.ts` reproduces, on purpose, the behaviour of the demuxer it replaced so that the delivered sound stayed identical: the starting packet is the last one whose timestamp is at or before the time asked for (the first of the track when asking before it), frames of a laced block are spread over the block's duration, the decoded clock is accumulated over the durations returned and re-aligned only when it drifts by a frame. One thing differs, on purpose: it says that a track is silent instead of reading on for its next packet (`SilenceWatch`). When 5 s of picture (`SILENCE_MARGIN_S`; 45 s, `GIVE_UP_S`, from the start of the file before any packet) go by without one, it returns an empty packet meaning "nothing up to here", and keeps looking as more is asked for. The symptom that asked for it: a seek past the last frame of a dub shorter than the film re-read the whole file (18.9 GB for one film). AC-3, E-AC-3 and DTS packets go to the worker in batches of a quarter of a second (`BATCH_S`): one message per AC-3 frame (32 ms) was thirty round trips per second of sound.
 
 `src/engine/lumenFacts.ts` keeps, for whoever writes a host's diagnostics, which decoder produced the last decoded track (`ffmpeg-7.1.6-eac3`, `flac`, `pcm`, `navigateur`, with the thread `worker` or `principal` and the reason when it is the main thread) and running counters of decoders opened and closed since the page loaded (`lumenDecoderField`): a decoder left open after a seek shows as the open count growing from one film to the next in the same page.
 
@@ -1524,7 +1622,7 @@ Why per track: once TrueHD became decodable, 19 films mixing TrueHD and Dolby ha
 
 Rebuilding tears a *healthy* MediaSource down mid-playback. The 2026-09-03 attempt "rebuild the MediaSource" (see "One codec per file") failed because it swapped a MediaSource under a running pipeline; this tears the whole pipeline down and builds a new one on the element, and holds on device. `perTrack: false` (`RemuxOptions`, given to `Remuxer.open` and to the plan functions, not a module-level setting: two pipelines are sometimes alive at once and each must read its own) restores the per-file unification below; track changes rebuild there too. `RemuxPlaybackOptions` does not expose it: the public API always delivers per track.
 
-Re-encoded tracks of one file still share a channel count (`unifiedAudioChannels`): when two or more tracks are to be re-encoded and their counts differ, all go out at the largest, the smaller ones completed with silent channels by `fold`. It was written for the in-buffer change (Firefox 154 on Linux accepted an init segment going from eight channels to six, kept playing the picture, and produced no sound) and is kept so that nothing delivered changes; `chooseTranscodePlan` may still lower the count for all of them.
+Re-encoded tracks of one file still share a channel count (`unifiedAudioChannels`), never fewer than the track's own (`transcodedChannels`): when two or more tracks are to be re-encoded and their counts differ, all go out at the largest, the smaller ones completed with silent channels by `fold`. It was written for the in-buffer change (Firefox 154 on Linux accepted an init segment going from eight channels to six, kept playing the picture, and produced no sound) and is kept so that nothing delivered changes; `chooseTranscodePlan` may still lower the count for all of them.
 
 What the first device test (2026-09-21, a language change back and forth on a 1995 film with a TrueHD 7.1 track) taught, and what now holds it:
 
@@ -1544,8 +1642,9 @@ Segments hold exactly their own sound: `framesUpTo(endSeconds)` feeds the encode
 Since 2026-11-12. Some files have no audio block for the first seconds of a track while the picture starts at 0: a film whose AC-3 track has its first block at 30.0 s, one whose AAC dub starts at 24 s (original at 0.02 s), one whose E-AC-3 dub starts at 11.8 s, one whose AAC dub starts at 8.8 s; the container still says the track starts at 0. Almost always a dub shorter at the head than the original. A MediaSource plays only the intersection of its buffers, so nothing under the head was playable: above `LANDING_REACH_SECONDS` (15 s) the recovery restarted on the same spot until the audio buffer overflowed and playback failed; below, the landing put the head on the first sound and skipped the opening pictures.
 
 - **The decision** is `audioLeadGapSeconds` (`src/engine/audioLeadGap.ts`), one function for the open, every seek and the diagnostics: the first sound more than `AUDIO_LEAD_GAP_SECONDS` (2 s) after the first picture read. Sound that arrives *before* the picture (the common case) is not a gap. Ordinary files sit below (tens of ms, 0.2 s of reordering); the census of 2026-11-12 (931 films) finds 63 tracks of 44 films from 0.59 to 30 s, 29 of them under 2 s (about fifteen at exactly 1.00 s). Two seconds, chosen on review: below it the landing skips one or two seconds of opening, almost always black, and re-encoding the whole film to give them back cost more (a lossy generation, a decoder on the device) than it returned. That number is the only setting to touch.
-- **Filled by silence, through the re-encode**, because it is the only place where silence can be made in any codec. `withLeadSilence` puts zero PCM (the first real block's channel count and rate, ending on it to the sample, in blocks of 4096 frames produced on demand: thirty seconds of 5.1 at once would be 35 MB of zeros) in front of the decoder's stream in `AudioTranscoder.seekTo`, so every seek, rebuild and track change fills from the start of the segment's picture. Without a gap the decoder's blocks pass through unchanged (same objects).
+- **Filled by silence, through the re-encode**, because it is the only place where silence can be made in any codec. `withLeadSilence` puts zero PCM (the first real block's channel count and rate, ending on it to the sample, in blocks of 4096 frames produced on demand: thirty seconds of 5.1 at once would be 35 MB of zeros) in front of the decoder's stream in `AudioTranscoder.seekTo`, so every seek, rebuild and track change fills from the start of the segment's picture. Without a gap the decoder's blocks pass through unchanged (same objects). **Holes in the middle** of more than 8 ms are filled the same way: the encoder counts its samples, so everything after a hole used to play early by its length until the next seek.
 - **A copied track with a gap is re-encoded** (`Remuxer.open`): the opening probe (`probeTrackStart`, the loop that already read an AC-3 or E-AC-3 frame for its description, now run for every copied track the chain decodes in standard order, `dialogueCanShape`) reads from where playback starts to the track's first block, 20 000 blocks at most. A gap there, or one a pipeline of this page saw earlier on that track (`rememberLeadGap`, kept per parsed file), opens a transcoder instead of copying; a multichannel AAC is then decoded by the measured WebAssembly decoder. If no transcoder can open (no encoder, a codec the browser does not take back), the copy of before, and the gap is skipped as it was (`action: "enjambé"`); a network failure or a read abandoned by a seek is raised as such. Hand-made silent AC-3 or E-AC-3 frames were the alternative: no browser encodes them, and nothing here could prove Apple's decoder takes ours.
+- **Sound that ends before the picture.** A re-encoded track ends in silence by itself. A copied one stopped the film where its sound stopped: once the head gets there (`handSilentTrack`), the source asks to be rebuilt, and the track, remembered as short (`rememberShortTrack`), is re-encoded with its silence. A track that cannot be re-encoded here goes to the host's own player, once the file is read to its end (`facts.rebuildUseless`: reopening would change nothing).
 - **Cost.** The opening of a gap file waits for the gap's bytes (8 MB for the 30 s film, 24 MB for the 11.8 s one): the only way to know where the silence ends, and they are the bytes the picture reads just after. AC-3 and E-AC-3 already paid it for their description. A gap track is re-encoded for the whole page session (second lossy generation, a decoder on the device), never a file without a gap, whose copy stays byte-identical.
 - **Not covered.** A first pipeline of the page opened *past* the gap (a resume) does not know the head: a seek back into the gap behaves as before. `Remuxer.audioLeadGap()` reports the gap and what was done with it (`silence` or `enjambé`), `null` for an ordinary file.
 
@@ -1723,7 +1822,8 @@ one. Reading that as `null` made every such film unreachable for an account set 
 included; the giveaway was that the media server reported `eng` for the same track. When two readings of
 one file disagree, that gap *is* the bug. MP4 is the opposite case: its language field is always written,
 and `und` means exactly that (six of the fourteen MP4 files of the library declare it on their sound, and
-FFmpeg reports them `und` too), so it stays unknown. MP4 has no default flag either: the track's "enabled"
+FFmpeg reports them `und` too), so it stays unknown. A Matroska track without `FlagDefault` **is** a default track, as the
+specification says; for subtitles, only when another subtitle track of the file writes the flag. MP4 has no default flag either: the track's "enabled"
 flag stands in for it, as FFmpeg does.
 
 **Which audio track is opened, in order: the language asked for (100), then what this path can carry (20),
@@ -1993,7 +2093,7 @@ flowchart TD
     PLAY -->|"no"| REC
     T4 --> R4{"More than 3 failures in a row<br/>with no accepted append"}
     R4 -->|"yes"| ERR["onError playback or network"]
-    CLOSED["Platform closes the MediaSource<br/>sourceclose"] --> LOST["lost is true<br/>LossRecord.noteLoss keeps the state"]
+    CLOSED["Platform takes the MediaSource back<br/>closed, or its buffers removed"] --> LOST["lost is true<br/>LossRecord.noteLoss keeps the state"]
     HO --> LOST
     LOST --> HOST{"Host: rebuild budget left"}
     ERR --> HOST
@@ -2009,8 +2109,9 @@ filling somewhere else. So the watchdog watches that one fact on a timer, precis
 mode is that no event comes.
 
 - It leaves alone a paused element (the frame on screen is already drawn, and seeking underneath would
-  land the resume elsewhere), a seek already requested, an opening that still waits for its media, an
-  ended stream, a held network outage and a source that has handed over.
+  land the resume elsewhere), a seek already requested, an opening that still waits for its media, a
+  film that has ended, a held network outage and a source that has handed over. A file read to its end is
+  still watched: over its last thirty seconds, a frozen clock used to be nobody's business.
 - **A playhead with nothing under it**, no read in flight and no append for 700 ms (`STALL_TIMEOUT_MS`)
   is recovered. A read in flight means media is on its way; whether it is on its way to the right place
   is the fill loop's own check. Waiting on a clock instead would mean guessing how long a segment takes
@@ -2164,10 +2265,17 @@ whose film was about to carry on.
   name and message and the element's state, `"network"` if the failure was the network's and
   `"playback"` otherwise. Declaring playback over on the first one is what turned "one seek too many"
   into a dead player.
+- **A source the platform has taken back is lost for good, even reopened** (`sourceGone`, 2026-12-24). When its
+  video process stops, WebKit reloads the element: source closed, buffers removed, playhead at zero, no error, then the
+  *same* source reopened, empty. Read as "open", the loss was forgotten. The engine now stops every recovery of its own and tells the
+  host once (`announceLoss`, paused or not), with the position that was playing or the seek being served. `reclaimed` says that no decode error
+  was involved: the host rebuilds in place, without skipping a passage. A page in the background waits for its return.
 - A decode error reaches the engine second-hand. The element fires `error` (and often the MediaSource
   closes), the next appends are refused, and the run above ends in `onError`. The element's `error`
-  event and the source's `sourceclose` are both listened to only to **record the moment**
+  event and the source's `sourceclose` are both listened to, first of all to **record the moment**
   (`LossRecord.noteLoss`): by the time an append is refused, the buffers are detached and unreadable.
+  Once the film has played, an element in error is a loss by itself (`onElementError`, 2026-12-28): Firefox and Chromium keep the source
+  open, and with the rest already loaded no append followed, so the picture stayed frozen without a word.
 - **What the record of a loss carries** (`lossReport()`, `src/engine/mseLossRecord.ts`), purely
   informative: the element and source state taken at the first signal (position, `readyState`,
   `networkState`, `seeking`, the MediaSource state, both buffers near the playhead, lead, time since the
@@ -2233,7 +2341,7 @@ stream and plays it with its own player, transcoded by the server. See also
 
 | Limitation | Detail |
 |---|---|
-| **No adaptive bitrate** | The file is read as it is, at its original bitrate. The engine measures what the link delivers and can say that a slow opening is the link's doing (`src/support/slowLink.ts`), but it has no lighter version to switch to: a link too slow for the file is the host's to handle (the Jellyfin bridge leaves the file to the regular player when a bitrate cap is below the file's) |
+| **No adaptive bitrate** | The file is read as it is, at its original bitrate. The engine measures what the link delivers and can say that a slow opening is the link's doing (`src/support/slowLink.ts`), but it makes no lighter version itself: it can only move to one the host asks a server for ([Changing the source while the film plays](#changing-the-source-while-the-film-plays)). Without that, a link too slow for the file is the host's to handle (the Jellyfin bridge leaves the file to the regular player when a bitrate cap is below the file's) |
 | **The picture is never decoded here** | Video is copied into the fragmented MP4 and decoded by the browser. A video codec the browser does not decode, or one the remux does not write (anything but H.264, HEVC and AV1), is refused at the probe, by name, for the host to hand to another player |
 | **Dolby Vision without an HDR10 base layer is refused** | Profile 5 has no standard base: played as plain HEVC its colours would be wrong |
 | **TrueHD is decoded here, its objects are not rendered** | FFmpeg's decoder compiled to WebAssembly (FFmpeg 7.1.6), run in a worker (`truehd/truehdWorker.mjs`; on the main thread in quarter-second batches with a yield between them when no worker can be created, see [The WebAssembly decoders](#the-webassembly-decoders)), re-encoded like DTS. Validated against `ffmpeg astats` to 0.01 dB on every channel; at most 88 ms of silence after a seek. Atmos and DTS:X objects are not rendered: the channel bed is |
@@ -2292,6 +2400,9 @@ Everything is under `src/`. `src/index.ts` is the public entry point: what a hos
 | `engine/mseStartHold.ts` | An opening from the start lands with the element stopped and `play()` waits for a decoded picture under the head (`OpeningStartHold`: such starts froze just after starting, a resume never did); bounded both ways, never leaves the film stopped |
 | `engine/fragmentProbe.ts` | A fragment's `mfhd` number, first dts/pts and offset read from its own header, for `lastFragment`/`headFragment` on incident lines; never throws, log only |
 | `engine/bufferBudget.ts` | The fill target in bytes, per engine (WebKit's per-buffer cap) |
+| `engine/fluidPolicy.ts`, `engine/fluidSwitch.ts`, `engine/lighter.ts` | A lighter version on a slow link: when, how, and at what bitrate |
+| `engine/dualReader.ts`, `engine/segmentReader.ts`, `engine/mseJoin.ts` | Two sources behind one reader, and where they meet |
+| `engine/lightSession.ts`, `engine/lightSegments.ts` | The server's fMP4 HLS segments, read and rewritten track by track |
 | `engine/timeRanges.ts` | The buffered range that holds an instant, strict or with a tenth of a second of slack, written once |
 | `engine/seekLifecycle.ts`, `engine/seekArrival.ts` | A seek's state, and the two rules of arrival, see [Seek lifecycle](#seek-lifecycle) |
 | `engine/memoryReserve.ts` | The lead reserve in memory |

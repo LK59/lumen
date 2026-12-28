@@ -52,6 +52,29 @@ describe("le décodeur TrueHD de FFmpeg, compilé en WebAssembly", () => {
     rms.forEach((db, c) => expect(Math.abs(db - expected[c])).toBeLessThan(0.05));
   });
 
+  it("un lot qui passe du mono à la stéréo garde le son de chaque bloc (24/12/2026)", async () => {
+    // Relu tout entier avec les canaux du dernier bloc : du bruit, puis des NaN au-delà du tableau.
+    const [mono, stereo] = ["mono", "stereo"].map((name) => accessUnits(new Uint8Array(readFileSync(`tests/fixtures/truehd/${name}.thd`))).slice(0, 200));
+    const alone = async (units: Uint8Array[]) => {
+      const core = await TrueHdCore.create(false);
+      const batch = core.decode(units);
+      core.close();
+      expect(batch.mixed).toBeUndefined();
+      return contiguousAudio(units.map((_, i) => Math.round((i * 1e6) / 1200)), batch, 0, 2);
+    };
+    const [first, second] = [await alone(mono), await alone(stereo)];
+    const core = await TrueHdCore.create(false);
+    const units = [...mono, ...stereo];
+    const batch = core.decode(units);
+    core.close();
+    expect(batch.mixed).toBeDefined();
+    const out = contiguousAudio(units.map((_, i) => Math.round((i * 1e6) / 1200)), batch, 0, 2);
+    expect(out).toHaveLength(2);
+    expect(out[0].planes).toEqual(first[0].planes);
+    expect(out[1].planes).toEqual(second[0].planes);
+    expect(out[1].timestampSeconds).toBeCloseTo(200 / 1200, 3);
+  });
+
   it("se charge dans Node et refuse proprement ce qui n'est pas du TrueHD", async () => {
     const core = await TrueHdCore.create(false);
     const batch = core.decode([new Uint8Array(64).fill(7), new Uint8Array(3000).fill(0x55)]);

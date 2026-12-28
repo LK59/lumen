@@ -49,14 +49,17 @@ function ownWasmOpener(name: string) {
       try {
         const out = await decoder.decode(packets.map((p) => p.data));
         if (closed) return;
+        // En flottants dans `pcm`, et non en images : le pas change avec les canaux d'un paquet à
+        // l'autre quand le lot traverse un passage de 2.0 à 5.1 (`mixed`, 24/12/2026).
         let at = 0;
         packets.forEach((packet, i) => {
           const frames = out.frames[i];
           if (frames <= 0) return;
-          const planes = Array.from({ length: out.channels }, () => new Float32Array(frames));
-          for (let f = 0; f < frames; f++) for (let c = 0; c < out.channels; c++) planes[c][f] = out.pcm[(at + f) * out.channels + c];
-          at += frames;
-          onFrame({ planes, sampleRate: out.sampleRate, timestamp: packet.timestamp });
+          const channels = out.mixed?.channels[i] ?? out.channels;
+          const planes = Array.from({ length: channels }, () => new Float32Array(frames));
+          for (let f = 0; f < frames; f++) for (let c = 0; c < channels; c++) planes[c][f] = out.pcm[at + f * channels + c];
+          at += frames * channels;
+          onFrame({ planes, sampleRate: out.mixed?.sampleRates[i] ?? out.sampleRate, timestamp: packet.timestamp });
         });
       } catch (error) {
         onError(error);
@@ -317,9 +320,9 @@ export async function openOwnAudioTrack(source: ByteSource, file: MatroskaFile, 
     format: { sampleRate, numberOfChannels },
     samples: (fromSeconds: number) => {
       // Un saut ailleurs abandonne cette lecture par `return()` : levé tout de suite, pour que la
-      // lecture des paquets cesse au tour suivant au lieu de chercher encore (jusqu'à GIVE_UP_S).
+      // lecture des paquets cesse au tour suivant au lieu de chercher encore.
       const cancel = { stopped: false };
-      return stoppable(decodedFrom(audioPacketsFrom(source, file, trackNumber, fromSeconds, stats, cancel), opener, fromSeconds, sampleRate, cancel), cancel);
+      return stoppable(decodedFrom(audioPacketsFrom(source, file, trackNumber, fromSeconds, stats, cancel), opener, fromSeconds, sampleRate, cancel, numberOfChannels), cancel);
     },
     stats,
     decoder: decoderName,

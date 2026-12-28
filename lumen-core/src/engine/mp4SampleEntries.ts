@@ -9,7 +9,7 @@
 // file: it has to be read out of the first audio frame's own bitstream header. That is 71% of
 // this library, so it is not optional.
 
-import type { TrackColour } from "./matroska";
+import type { MatroskaTrack, TrackColour } from "./matroska";
 import { box, concat, fourcc, fullBox, u16, u32, u8, zeros } from "./mp4Boxes";
 
 /** Reads big-endian bit fields, which is how every audio bitstream header is defined. */
@@ -54,6 +54,32 @@ class BitWriter {
 }
 
 // ── Video ────────────────────────────────────────────────────────────────────
+
+/** L'écart au pixel carré sous lequel un rapport est un arrondi ou un recadrage de quelques lignes. */
+const SQUARE_ENOUGH = 0.04;
+
+/**
+ * Le rapport largeur/hauteur des pixels que dit le conteneur, ou null pour des pixels carrés (24/12/2026).
+ *
+ * Un DVD de 720 × 576 affiché en 1024 × 576 : quand le flux ne porte pas lui-même ce rapport, le
+ * navigateur n'en savait rien et montrait l'image écrasée. Le plus faible des vrais rapports est à 6 %
+ * du carré (12:11, 16:15 des DVD) ; en deçà de 4 %, un `DisplayHeight` à quelques lignes près, qu'il ne
+ * faut pas prendre au mot. Au-delà de quatre, une valeur abîmée.
+ */
+export function pixelAspectOf(video: MatroskaTrack["video"]): [number, number] | null {
+  if (!video) return null;
+  const { width, height, displayWidth, displayHeight } = video;
+  let pair: [number, number];
+  if (video.pixelAspect) pair = video.pixelAspect;
+  else if (displayWidth && displayHeight && width && height) pair = [displayWidth * height, displayHeight * width];
+  else return null;
+  const ratio = pair[0] / pair[1];
+  if (!(ratio > 0.25 && ratio < 4) || Math.abs(ratio - 1) < SQUARE_ENOUGH) return null;
+  let [a, b] = pair;
+  while (b > 0) [a, b] = [b, a % b];
+  const [h, v] = [pair[0] / a, pair[1] / a];
+  return h <= 0xffffffff && v <= 0xffffffff ? [h, v] : null;
+}
 
 /** The fields every visual sample entry starts with, before its codec-specific box. */
 function visualSampleEntry(type: string, width: number, height: number, configuration: Uint8Array): Uint8Array {
@@ -154,9 +180,11 @@ export function videoSampleEntry(
    */
   dolbyVision?: { type: string; record: Uint8Array } | null,
   /** Voir `colourBoxes`. */
-  colour?: TrackColour
+  colour?: TrackColour,
+  /** Voir `pixelAspectOf`. Absent ou null, l'entrée est à l'octet près celle d'avant. */
+  pixelAspect?: [number, number] | null
 ): Uint8Array {
-  const described = colourBoxes(colour);
+  const described = pixelAspect ? concat(colourBoxes(colour), box("pasp", u32(pixelAspect[0]), u32(pixelAspect[1]))) : colourBoxes(colour);
   switch (codecId) {
     case "V_MPEGH/ISO/HEVC":
       if (dolbyVision) return dolbyVisionSampleEntry(codecPrivate, width, height, dolbyVision, described);

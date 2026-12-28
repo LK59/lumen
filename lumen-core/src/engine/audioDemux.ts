@@ -23,12 +23,12 @@
 // - le tri des trames : la dernière qui commence avant l'instant demandé, puis toutes les
 //   suivantes (`mediaSamplesInRange`).
 //
-// Ce qu'il fait autrement, exprès : **en cherchant le point de départ**, il abandonne une piste qui
-// ne rend plus rien. Passé `GIVE_UP_S` secondes de fichier sans un paquet de la piste après un saut —
-// un saut au-delà de la fin d'un doublage plus court que le film —, il rend le dernier paquet vu
-// (comme mediabunny) au lieu de lire jusqu'à la fin du fichier. **Une fois parti, jamais** : un trou
-// au milieu d'une piste se traverse, comme chez mediabunny (relecture du 19/11/2026 — couper là
-// aurait laissé le reste du film sans son).
+// Ce qu'il fait autrement, exprès : **il dit le silence d'une piste au lieu de le traverser sans un
+// mot** (24/12/2026). Une piste plus courte que le film, un trou de montage : chercher le paquet
+// suivant lisait le fichier jusqu'à sa fin, et le segment vidéo attendait derrière. `SilenceWatch`
+// voit l'image avancer sans un paquet de la piste, et le lecteur rend alors un paquet muet
+// (`silent`) : « rien jusqu'à cet instant ». La recherche continue ensuite, au rythme de la demande —
+// un trou n'abandonne jamais la piste (relecture du 19/11/2026).
 import type { ByteSource } from "./byteSource";
 import { clusterOffsetForTime, type MatroskaFile, type MatroskaTrack } from "./matroska";
 import { createSampleReader } from "./mediaFile";
@@ -39,6 +39,8 @@ export interface DemuxedAudioPacket {
   data: Uint8Array;
   timestamp: number;
   duration: number;
+  /** Pas un paquet : la piste n'a rien jusqu'à `timestamp` — voir `SilenceWatch`. `data` est vide. */
+  silent?: true;
 }
 
 /**
@@ -49,17 +51,87 @@ export interface DemuxedAudioPacket {
 const MARGIN_US = 1_000_000;
 
 /**
- * Pendant la recherche du point de départ seulement : au-delà, la piste est finie pour cette lecture.
- * Large exprès — un départ avant le premier paquet prend le premier, quelle que soit la distance
- * (le silence de tête d'un film, 30 s) : cette borne ne vise que la fin d'un doublage.
+ * Depuis le début du fichier, tant que la piste n'a rendu aucun paquet : combien d'image attendre
+ * avant de la dire muette. Large exprès — le silence de tête d'un film (30 s) se mesure d'un
+ * coup, sur le premier vrai paquet (§148), et un fichier mal entrelacé a encore son son à venir.
  */
 export const GIVE_UP_S = 45;
+
+/**
+ * Partout ailleurs : combien d'image sans un paquet de la piste avant de la dire muette, et de
+ * combien le silence annoncé reste derrière ce qui a été lu. Cette marge est l'entrelacement qu'on
+ * tolère : un paquet rangé jusqu'à cinq secondes après son image n'est jamais recouvert.
+ */
+export const SILENCE_MARGIN_S = 5;
+
+/** Au plus deux annonces par seconde de film : le silence n'a pas à suivre image par image. */
+const SILENCE_STEP_US = 500_000;
+
+/** À la fin du fichier : une piste qui s'arrête à moins de ça de l'image finit comme avant. */
+const SILENT_TAIL_US = 2_000_000;
+
+/**
+ * La piste se tait-elle ? (24/12/2026)
+ *
+ * Mesuré sur l'image lue **depuis le dernier paquet de la piste**, et non sur l'écart entre leurs
+ * instants : dans un fichier où le son est rangé dix secondes derrière l'image, cet écart est
+ * toujours grand et la piste n'est pourtant pas muette. Une seule règle pour les paquets
+ * (`audioPacketsFrom`), le TrueHD (truehdAudio.ts) et la piste copiée du remultiplexeur.
+ */
+export class SilenceWatch {
+  private readonly pictures: ReadonlySet<number>;
+  /** La plus avancée des images lues, celle d'au dernier paquet, et l'instant de ce paquet (µs). */
+  private pictureUs: number | null = null;
+  private pictureAtSoundUs: number | null = null;
+  private soundUs: number | null = null;
+  private saidUs = -Infinity;
+  private heardAny = false;
+
+  constructor(
+    file: MatroskaFile,
+    private readonly fromUs: number,
+    private readonly fromFileStart: boolean
+  ) {
+    this.pictures = new Set(file.tracks.filter((t) => t.type === "video").map((t) => t.number));
+  }
+
+  /** Un paquet de la piste. */
+  heard(timestampUs: number): void {
+    this.heardAny = true;
+    this.soundUs = timestampUs;
+    this.pictureAtSoundUs = this.pictureUs;
+  }
+
+  /** Un échantillon d'une autre piste : jusqu'où (µs) la piste est muette, ou null si rien de neuf à dire. */
+  passed(trackNumber: number, timestampUs: number): number | null {
+    if (!this.pictures.has(trackNumber)) return null;
+    this.pictureUs = Math.max(this.pictureUs ?? timestampUs, timestampUs);
+    this.pictureAtSoundUs ??= timestampUs;
+    this.soundUs ??= timestampUs;
+    const run = this.pictureUs - this.pictureAtSoundUs;
+    if (run <= (this.heardAny || !this.fromFileStart ? SILENCE_MARGIN_S : GIVE_UP_S) * 1e6) return null;
+    const until = Math.min(this.pictureUs, this.soundUs + run) - SILENCE_MARGIN_S * 1e6;
+    // Deux images à plus de cinq secondes l'une de l'autre (un carton fixe) : l'écart saute d'un coup, alors
+    // que le son lu entre elles va plus loin que ce qu'on dirait muet.
+    if (this.heardAny && until <= this.soundUs) return null;
+    if (until <= this.fromUs || until < this.saidUs + SILENCE_STEP_US) return null;
+    this.saidUs = until;
+    return until;
+  }
+
+  /** La fin du fichier : la dernière image, si la piste s'est tue nettement avant elle — sinon null. */
+  ended(): number | null {
+    if (this.pictureUs === null || this.pictureUs <= this.fromUs) return null;
+    if (!this.heardAny) return this.fromFileStart ? null : this.pictureUs;
+    return this.pictureUs - this.soundUs! > SILENT_TAIL_US ? this.pictureUs : null;
+  }
+}
 
 /** Ce que ce lecteur a coûté, pour le banc et, plus tard, pour la ligne `stop`. */
 export interface AudioDemuxStats {
   /** Blocs lus (toutes pistes) pour trouver le premier paquet. */
   scanned: number;
-  /** Abandons sur une piste finie (`GIVE_UP_S`). */
+  /** Pistes dites muettes en chemin (`SilenceWatch`), une fois par lecture. */
   gaveUp: number;
 }
 
@@ -96,49 +168,61 @@ export async function* audioPacketsFrom(
 
   let pending: DemuxedAudioPacket | null = null;
   let started = false;
-  // Depuis quand la piste se tait : son dernier paquet, ou à défaut le début de cette lecture.
-  let silentSinceUs: number | null = null;
-  for (;;) {
-    if (cancel.stopped) return;
-    const sample = await reader.next();
-    if (!sample) break;
-    if (!started) stats.scanned += 1;
-    silentSinceUs ??= sample.timestampUs;
-    if (sample.trackNumber !== trackNumber) {
-      // Pendant la recherche seulement : plus rien de la piste depuis longtemps, alors que le fichier
-      // continue — elle est finie (voir l'en-tête). Une fois parti, un trou se traverse.
-      if (!started && sample.timestampUs - silentSinceUs > GIVE_UP_S * 1e6) {
-        stats.gaveUp += 1;
-        break;
-      }
-      continue;
-    }
-    silentSinceUs = sample.timestampUs;
-    for (const packet of laced.push(sample.timestampUs, sample.durationUs, sample.data)) {
+  const watch = new SilenceWatch(file, fromUs, start === (file.firstClusterOffset ?? file.segmentDataStart));
+
+  /** Ces paquets-là, dans l'ordre : retenus tant que l'instant voulu n'est pas passé, rendus ensuite. */
+  const admitted = (packets: DemuxedAudioPacket[]): DemuxedAudioPacket[] => {
+    const out: DemuxedAudioPacket[] = [];
+    for (const packet of packets) {
       if (!started) {
         if (packet.timestamp * 1e6 <= fromUs) {
           pending = packet;
           continue;
         }
         started = true;
-        if (pending) yield pending;
+        if (pending) out.push(pending);
         pending = null;
       }
-      yield packet;
+      out.push(packet);
     }
-  }
-  for (const packet of laced.end()) {
-    if (!started) {
-      if (packet.timestamp * 1e6 <= fromUs) {
-        pending = packet;
-        continue;
-      }
-      started = true;
-      if (pending) yield pending;
-      pending = null;
+    return out;
+  };
+  /**
+   * Le silence jusqu'à `untilUs`, derrière tout ce qui restait à rendre. Un dernier paquet fini avant
+   * l'instant voulu ne part pas : c'est du son d'ailleurs, que l'encodeur aurait posé là-bas.
+   */
+  const silence = (untilUs: number): DemuxedAudioPacket[] => {
+    const out = admitted(laced.end());
+    const last: DemuxedAudioPacket | null = pending;
+    pending = null;
+    if (!started && last && (last.timestamp + Math.max(last.duration, 0.1)) * 1e6 > fromUs) out.push(last);
+    started = true;
+    return [...out, { data: new Uint8Array(0), timestamp: untilUs / 1e6, duration: 0, silent: true }];
+  };
+
+  let muted = false;
+  for (;;) {
+    if (cancel.stopped) return;
+    const sample = await reader.next();
+    if (!sample) break;
+    if (!started) stats.scanned += 1;
+    if (sample.trackNumber !== trackNumber) {
+      const until = watch.passed(sample.trackNumber, sample.timestampUs);
+      if (until === null) continue;
+      if (!muted) stats.gaveUp += 1;
+      muted = true;
+      yield* silence(until);
+      continue;
     }
-    yield packet;
+    watch.heard(sample.timestampUs);
+    yield* admitted(laced.push(sample.timestampUs, sample.durationUs, sample.data));
   }
+  const until = watch.ended();
+  if (until !== null) {
+    yield* silence(until);
+    return;
+  }
+  yield* admitted(laced.end());
   // Rien après l'instant voulu : le dernier paquet avant lui, seul — comme mediabunny.
   if (!started && pending) yield pending;
 }
@@ -149,16 +233,23 @@ export async function* audioPacketsFrom(
  * s'il la dit, sinon l'écart jusqu'au bloc suivant de la piste, sinon `DefaultDuration` × trames).
  * Il faut donc voir le bloc suivant avant de rendre celui-ci : un bloc de retard.
  */
-function lacedTimeline(track: MatroskaTrack) {
+export function lacedTimeline(track: MatroskaTrack) {
   const defaultUs = track.defaultDurationNs ? track.defaultDurationNs / 1000 : null;
   let group: { ts: number; durationUs: number | null; frames: Uint8Array[] } | null = null;
+  /** La durée mesurée d'une trame du bloc d'avant : ce que vaut celle d'un bloc suivi d'un trou. */
+  let usualUs: number | null = null;
 
   const spread = (g: NonNullable<typeof group>, nextTs: number | null): DemuxedAudioPacket[] => {
     const n = g.frames.length;
     let total: number | null = g.durationUs;
     if (total === null && nextTs !== null) total = nextTs - g.ts;
+    // Un bloc laçé juste avant un trou : l'écart jusqu'au bloc suivant est celui du trou, et ses trames
+    // s'y éparpillaient (24/12/2026). Elles durent ce que durent les autres.
+    if (n > 1 && g.durationUs === null && total !== null && usualUs !== null && total > 2 * usualUs * n) total = usualUs * n;
     if (total === null && defaultUs !== null) total = defaultUs * n;
+    if (total === null && n > 1 && usualUs !== null) total = usualUs * n;
     const each = total !== null && total > 0 ? total / n : 0;
+    if (each > 0) usualUs = each;
     return g.frames.map((data, i) => ({ data, timestamp: (g.ts + i * each) / 1e6, duration: each / 1e6 }));
   };
 
@@ -188,6 +279,11 @@ export interface DecodedFrame {
   timestampSeconds: number;
 }
 
+/** « Rien sur cette piste jusqu'à cet instant » : un bloc sans une image, que `withLeadSilence` change en silence. */
+export function silentUntil(seconds: number, channels: number, sampleRate: number): DecodedFrame {
+  return { planes: Array.from({ length: channels }, () => new Float32Array(0)), sampleRate, timestampSeconds: seconds };
+}
+
 /** Le décodeur, quel qu'il soit : un paquet entre, zéro ou plusieurs trames sortent par `onFrame`. */
 export interface PacketDecoder {
   decode(packet: DemuxedAudioPacket): Promise<void>;
@@ -212,7 +308,9 @@ export async function* decodedFrom(
   fromSeconds: number,
   configSampleRate: number,
   /** Levé par qui abandonne cette lecture : pas de vidage du décodeur pour rien. */
-  cancel: { stopped: boolean } = { stopped: false }
+  cancel: { stopped: boolean } = { stopped: false },
+  /** Les canaux de la piste, pour dire un silence avant la première trame décodée. */
+  configChannels = 2
 ): AsyncGenerator<DecodedFrame> {
   const ready: DecodedFrame[] = [];
   let failure: { error: unknown } | null = null;
@@ -221,6 +319,8 @@ export async function* decodedFrom(
   let current: number | null = null;
   let last: DecodedFrame | null = null;
   let firstQueued = false;
+  let shape = { channels: configChannels, sampleRate: configSampleRate };
+  let fed = false;
 
   const onFrame = (frame: RawFrame) => {
     const frames = frame.planes[0]?.length ?? 0;
@@ -229,6 +329,7 @@ export async function* decodedFrom(
     const precise: number = current;
     current += duration;
     if (frames === 0) return;
+    shape = { channels: frame.planes.length, sampleRate: frame.sampleRate };
     const decoded: DecodedFrame = {
       planes: frame.planes,
       sampleRate: frame.sampleRate,
@@ -253,6 +354,20 @@ export async function* decodedFrom(
   noteLumenDecoderOpened();
   try {
     for await (const packet of packets) {
+      if (packet.silent) {
+        // Ce que le décodeur tient encore vient avant le silence ; puis un bloc sans une image, que
+        // `withLeadSilence` lit comme « rien jusqu'ici ».
+        if (fed) await decoder.flush();
+        fed = false;
+        if (failure) throw (failure as { error: unknown }).error;
+        if (!firstQueued && last) ready.push(last);
+        firstQueued = true;
+        last = null;
+        while (ready.length > 0) yield ready.shift()!;
+        yield silentUntil(packet.timestamp, shape.channels, shape.sampleRate);
+        continue;
+      }
+      fed = true;
       await decoder.decode(packet);
       if (failure) throw (failure as { error: unknown }).error;
       while (ready.length > 0) yield ready.shift()!;

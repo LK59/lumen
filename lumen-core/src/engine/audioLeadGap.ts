@@ -85,53 +85,130 @@ export function rememberedLeadGap(file: MatroskaFile, trackNumber: number): numb
   return lateTracks.get(file)?.get(trackNumber);
 }
 
+/**
+ * Les pistes **copiées** dont on a vu, sur cette page, que le son s'arrête bien avant l'image
+ * (24/12/2026) : le pipeline suivant les ré-encode, seul moyen de remplir la fin muette. Même clé et
+ * même durée de vie que `lateTracks`, tenue à part : elle ne dit rien d'un son en retard, que la
+ * ligne `start` rapporte.
+ */
+const shortTracks = new WeakMap<MatroskaFile, Set<number>>();
+
+export function rememberShortTrack(file: MatroskaFile, trackNumber: number): void {
+  let tracks = shortTracks.get(file);
+  if (!tracks) shortTracks.set(file, (tracks = new Set()));
+  tracks.add(trackNumber);
+}
+
+export function rememberedShortTrack(file: MatroskaFile, trackNumber: number): boolean {
+  return shortTracks.get(file)?.has(trackNumber) === true;
+}
+
 /** Combien d'images de silence par bloc : ~85 ms à 48 kHz, la taille d'un bloc décodé ordinaire. */
 const SILENCE_BLOCK_FRAMES = 4096;
 
 /**
- * Le décodé à partir de `fromSeconds`, précédé du silence qui manque quand le premier son arrive
- * plus tard que le seuil — sinon le flux du décodeur, bloc pour bloc, les mêmes objets.
+ * Le retard d'un bloc sur le son déjà remis au-delà duquel il y a un trou à combler (24/12/2026).
  *
- * Le silence va de `fromSeconds` (le début de l'image du segment, que le remultiplexeur donne au
- * transcodeur à chaque saut) jusqu'au premier bloc réel, au nombre d'images près : arrondi une fois
+ * Sous la plus courte trame des codecs décodés ici (DTS, 10,7 ms), pour qu'une seule trame perdue
+ * soit vue ; au-dessus de l'arrondi à la milliseconde des instants Matroska et des 2 ms que
+ * `contiguousAudio` tolère, pour qu'une piste continue ne reçoive jamais un échantillon de silence.
+ */
+const HOLE_TOLERANCE_S = 0.008;
+
+/** Du silence de `from` à `until`, arrondi une fois sur le total ; rend l'instant où il finit. */
+async function* silence(from: number, until: number, channels: number, rate: number): AsyncGenerator<DecodedAudio, number> {
+  const total = Math.round((until - from) * rate);
+  // Des plans nuls partagés par tous les blocs pleins : l'encodeur ne fait que les lire.
+  const full = Array.from({ length: channels }, () => new Float32Array(SILENCE_BLOCK_FRAMES));
+  for (let done = 0; done < total; done += SILENCE_BLOCK_FRAMES) {
+    const frames = Math.min(SILENCE_BLOCK_FRAMES, total - done);
+    yield {
+      planes: frames === SILENCE_BLOCK_FRAMES ? full : full.map(() => new Float32Array(frames)),
+      sampleRate: rate,
+      timestampSeconds: from + done / rate,
+    };
+  }
+  return from + total / rate;
+}
+
+/**
+ * Le décodé à partir de `fromSeconds`, le silence qui manque mis à sa place — devant le premier son
+ * quand il arrive plus tard que le seuil, et dans chaque trou de la piste — ; sinon le flux du
+ * décodeur, bloc pour bloc, les mêmes objets.
+ *
+ * Le silence de tête va de `fromSeconds` (le début de l'image du segment, que le remultiplexeur donne
+ * au transcodeur à chaque saut) jusqu'au premier bloc réel, au nombre d'images près : arrondi une fois
  * sur le total, il finit à moins d'un demi-échantillon de ce bloc, et l'encodeur, qui compte ses
  * échantillons, enchaîne le vrai son sans trou ni recouvrement. Mêmes plans et même fréquence que
  * ce premier bloc — ce que le décodeur rend vraiment, pas ce que l'en-tête annonçait. Produit au
  * fil de la demande : trente secondes de 5.1 d'un coup, ce seraient 35 Mo de zéros.
  *
- * Le premier bloc réel se fait attendre le temps de lire le trou (8 Mo pour un film) : c'est
- * la seule façon de savoir où finir le silence, et ces octets sont ceux que l'image lira juste après
- * (cache de `HttpByteSource`).
+ * **Les trous du milieu** (24/12/2026) : montage de doublage, bloc perdu ou refusé. Ils passaient tels
+ * quels, et l'encodeur, qui compte ses échantillons, rendait tout le son d'après en avance de la
+ * durée du trou, jusqu'au saut suivant. Mesurés de la même façon que lui : contre le compte de ce qui
+ * lui a été remis (`clock`), jamais d'un bloc au suivant — un horodatage bousculé qui recule puis
+ * revient ne s'additionne pas.
+ *
+ * **La fin d'une piste plus courte que l'image** : le lecteur de paquets rend alors un bloc sans une
+ * image, « rien jusqu'ici » (`silentUntil`, `SilenceWatch`), changé ici en silence. Un vrai bloc
+ * arrivé après coup, sous ce silence-là, n'est gardé que pour ce qui en dépasse.
+ *
+ * Au début du fichier, le premier bloc réel se fait attendre le temps de lire le trou (8 Mo pour
+ * un film) : ces octets sont ceux que l'image lira juste après (cache de `HttpByteSource`).
  */
 export async function* withLeadSilence(
   decoded: AsyncGenerator<DecodedAudio>,
   fromSeconds: number,
-  onGap?: (gapS: number) => void
+  onGap?: (gapS: number) => void,
+  /** Un trou du milieu, comblé : son début et sa durée. */
+  onHole?: (atSeconds: number, holeS: number) => void
 ): AsyncGenerator<DecodedAudio> {
+  /** Où finit ce qui a été remis, en comptant ses échantillons ; null avant le premier. */
+  let clock: number | null = null;
+  /** Aucun vrai son encore : le silence remis est celui de la tête. */
+  let leading = true;
+  /** Le silence vient d'une annonce (`silentUntil`) : un bloc en retard peut tomber dessous. */
+  let announced = false;
   // Fermé quoi qu'il arrive : un saut ferme ce générateur (`AudioTranscoder.seekTo`) pendant qu'il
   // rend du silence, et le flux du décodeur, suspendu derrière, serait resté ouvert.
   try {
-    const first = await decoded.next();
-    if (first.done) return;
-    const block = first.value;
-    const gap = audioLeadGapSeconds(fromSeconds, block.timestampSeconds);
-    if (gap !== null) {
-      onGap?.(gap);
+    for (;;) {
+      const next = await decoded.next();
+      if (next.done) return;
+      let block = next.value;
       const rate = block.sampleRate;
-      const total = Math.round(gap * rate);
-      // Des plans nuls partagés par tous les blocs pleins : l'encodeur ne fait que les lire.
-      const full = Array.from({ length: block.planes.length }, () => new Float32Array(SILENCE_BLOCK_FRAMES));
-      for (let done = 0; done < total; done += SILENCE_BLOCK_FRAMES) {
-        const frames = Math.min(SILENCE_BLOCK_FRAMES, total - done);
-        yield {
-          planes: frames === SILENCE_BLOCK_FRAMES ? full : full.map(() => new Float32Array(frames)),
-          sampleRate: rate,
-          timestampSeconds: fromSeconds + done / rate,
-        };
+      let frames = block.planes[0]?.length ?? 0;
+      const at = block.timestampSeconds;
+
+      if (frames === 0) {
+        const start: number = Math.max(clock ?? fromSeconds, fromSeconds);
+        if (at <= start) continue;
+        clock = yield* silence(start, at, block.planes.length, rate);
+        announced = true;
+        continue;
       }
+
+      if (leading) {
+        leading = false;
+        const gap = audioLeadGapSeconds(fromSeconds, at);
+        if (gap !== null) onGap?.(gap);
+        if (clock === null) clock = gap !== null ? yield* silence(fromSeconds, at, block.planes.length, rate) : at;
+      }
+
+      const hole: number = at - clock!;
+      if (hole > HOLE_TOLERANCE_S) {
+        if (!announced) onHole?.(clock!, hole);
+        clock = yield* silence(clock!, at, block.planes.length, rate);
+      } else if (announced && hole < -HOLE_TOLERANCE_S) {
+        const covered = Math.round(-hole * rate);
+        if (covered >= frames) continue;
+        block = { ...block, planes: block.planes.map((plane) => plane.subarray(covered)), timestampSeconds: clock! };
+        frames -= covered;
+      }
+      announced = false;
+      yield block;
+      clock = clock! + frames / rate;
     }
-    yield block;
-    yield* decoded;
   } finally {
     await decoded.return?.(undefined);
   }

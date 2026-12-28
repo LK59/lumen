@@ -47,6 +47,9 @@ export class AacCore {
     const m = this.wasm;
     const frames = new Int32Array(blocks.length);
     const parts: Float32Array[] = [];
+    // Comme `decodeBlocks` (truehdWorker.mjs) : ceux de chaque trame, si le lot n'est pas uniforme.
+    const mixed = { channels: new Int32Array(blocks.length), sampleRates: new Int32Array(blocks.length) };
+    let isMixed = false;
     let channels = 0;
     let sampleRate = 0;
     let errors = 0;
@@ -62,8 +65,12 @@ export class AacCore {
       if (n < 0) throw new Error("mémoire épuisée dans le décodeur AAC");
       errors += m._aac_errors(this.decoder);
       if (n === 0) return;
+      const [previousChannels, previousRate] = [channels, sampleRate];
       channels = m._aac_channels(this.decoder);
       sampleRate = m._aac_sample_rate(this.decoder);
+      if (previousChannels !== 0 && (previousChannels !== channels || previousRate !== sampleRate)) isMixed = true;
+      mixed.channels[i] = channels;
+      mixed.sampleRates[i] = sampleRate;
       frames[i] = n;
       // Relu à chaque fois : la mémoire du module peut grandir, et l'ancienne vue devient vide.
       const at = m._aac_output(this.decoder) / 4;
@@ -76,7 +83,7 @@ export class AacCore {
       pcm.set(part, at);
       at += part.length;
     }
-    return { pcm, frames, channels, sampleRate, errors };
+    return { pcm, frames, channels, sampleRate, errors, ...(isMixed ? { mixed } : {}) };
   }
 
   /** La disposition rendue par libavcodec (masque en ordre natif), 0 si elle n'est pas nommée. */

@@ -36,4 +36,11 @@ public class PluginConfiguration : BasePluginConfiguration
     /// spectateur a attendu). Éteint d'origine : c'est un relevé de ce que chacun regarde.
     /// </summary>
     public bool Journal { get; set; }
+
+    /// <summary>
+    /// Vrai : quand le lien d'un spectateur ne porte plus le fichier, Lumen passe à une version allégée que
+    /// le serveur encode, puis revient au fichier. Éteint d'origine : c'est la seule chose de ce plugin qui
+    /// demande un encodage au serveur.
+    /// </summary>
+    public bool Lighter { get; set; }
 }

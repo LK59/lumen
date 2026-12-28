@@ -20,10 +20,17 @@
  *
  * `scratch` est la mémoire d'entrée du décodeur dans le module ({ input, inputSize }), gardée d'un
  * lot à l'autre et agrandie au besoin.
+ *
+ * `mixed` n'existe que si les canaux ou la fréquence changent dans le lot (24/12/2026) : un générique
+ * en 2.0 devant un film en 5.1. Chaque bloc est rangé dans `pcm` avec son propre compte ; relu avec
+ * celui du dernier, tout le lot sortait en bruit, et des `undefined` au-delà du tableau, donc des NaN.
  */
 export function decodeBlocks(m, decoder, scratch, blocks) {
   const frames = new Int32Array(blocks.length);
   const parts = [];
+  const blockChannels = new Int32Array(blocks.length);
+  const blockRates = new Int32Array(blocks.length);
+  let isMixed = false;
   let channels = 0;
   let sampleRate = 0;
   let errors = 0;
@@ -39,8 +46,12 @@ export function decodeBlocks(m, decoder, scratch, blocks) {
     if (n < 0) throw new Error("mémoire épuisée dans le décodeur TrueHD");
     errors += m._thd_errors(decoder);
     if (n === 0) return;
+    const [previousChannels, previousRate] = [channels, sampleRate];
     channels = m._thd_channels(decoder);
     sampleRate = m._thd_sample_rate(decoder);
+    if (previousChannels !== 0 && (previousChannels !== channels || previousRate !== sampleRate)) isMixed = true;
+    blockChannels[i] = channels;
+    blockRates[i] = sampleRate;
     frames[i] = n;
     // Relu à chaque fois : la mémoire du module peut grandir, et l'ancienne vue devient vide.
     const at = m._thd_output(decoder) / 4;
@@ -53,7 +64,7 @@ export function decodeBlocks(m, decoder, scratch, blocks) {
     pcm.set(part, at);
     at += part.length;
   }
-  return { pcm, frames, channels, sampleRate, errors };
+  return { pcm, frames, channels, sampleRate, errors, ...(isMixed ? { mixed: { channels: blockChannels, sampleRates: blockRates } } : {}) };
 }
 
 /** Libère un décodeur et sa mémoire d'entrée — une fois : deux fois, c'est libérer deux fois. */
@@ -121,6 +132,7 @@ export function serveTrueHd(scope) {
           }
           const batch = decodeBlocks(wasm, entry.decoder, entry.scratch, blocks);
           // Rendus par transfert : `pcm` et `frames` ont chacun leur propre tampon (decodeBlocks).
+          // `mixed`, rare, est copié : quelques entiers.
           answer({ req: message.req, ok: batch }, [batch.pcm.buffer, batch.frames.buffer]);
         } catch (error) {
           answer({ req: message.req, error: reason(error) });

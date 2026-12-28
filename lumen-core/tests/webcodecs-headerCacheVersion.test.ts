@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { forgetHandover } from "@lumen/engine/byteSource";
+import { CHUNK_SIZE, forgetHandover } from "@lumen/engine/byteSource";
 import type { MatroskaFile } from "@lumen/engine/matroska";
 
 // L'en-tête gardé en mémoire était nommé par l'adresse du flux seule (audit B3). Un fichier
@@ -20,6 +20,12 @@ const LARGE = new Uint8Array(readFileSync(join(FIXTURES, "g-audio-codecs.mkv")))
 let served = SMALL;
 const opened: MatroskaFile[] = [];
 let readAfterHeader = false;
+let readSecondChunk = false;
+/** La première ouverture va au bout : la réponse qui dit le remplacement tombe après l'en-tête. */
+let replacedAfterHeader = false;
+/** Le réseau ne répond qu'une fois cette promesse tenue : l'en-tête vient alors de l'appareil à coup sûr. */
+let network: Promise<void> = Promise.resolve();
+let networkAnswers = () => {};
 
 vi.mock("@lumen/engine/mediaFile", async (importOriginal) => {
   const real = await importOriginal<typeof import("@lumen/engine/mediaFile")>();
@@ -28,8 +34,15 @@ vi.mock("@lumen/engine/mediaFile", async (importOriginal) => {
     openMediaFile: async (source: { read(offset: number, length: number): Promise<Uint8Array> }, key?: string) => {
       const file = await real.openMediaFile(source as never, key);
       opened.push(file);
+      if (replacedAfterHeader) {
+        replacedAfterHeader = false;
+        networkAnswers();
+        await source.read(CHUNK_SIZE, 16).catch(() => {});
+        return file;
+      }
       // Une lecture de la suite du film : la première réponse du serveur, celle qui dit sa taille.
       if (readAfterHeader) await source.read(0, 16);
+      if (readSecondChunk) await source.read(CHUNK_SIZE, 16);
       throw new Error("fin de l'ouverture simulée");
     },
   };
@@ -39,6 +52,7 @@ beforeEach(() => {
   forgetHandover();
   vi.stubGlobal("window", { ManagedMediaSource: { isTypeSupported: () => true } });
   vi.stubGlobal("fetch", async (_url: string, init?: { method?: string; headers?: Record<string, string> }) => {
+    await network;
     const range = /bytes=(\d+)-(\d+)/.exec(init?.headers?.Range ?? "");
     if (!range) return new Response(null, { status: 200, headers: { "Content-Length": String(served.length) } });
     const from = Number(range[1]);
@@ -93,5 +107,41 @@ describe("en-tête gardé en mémoire et version du fichier", () => {
     readAfterHeader = false;
     const fresh = await open("/stream/c.mkv", null);
     expect(fresh).not.toBe(before);
+  });
+
+  it.each([
+    ["pendant l'en-tête", false],
+    // Par le vrai choix du chemin : le remultiplexeur y rend l'erreur sous le nom d'un refus.
+    ["pendant l'ouverture du remultiplexeur", true],
+  ])("l'ancien début gardé sur l'appareil, l'écart vu %s : le nouveau fichier se rouvre par le réseau, avec son propre en-tête (24/12/2026)", async (_when, afterHeader) => {
+    replacedAfterHeader = afterHeader;
+    if (afterHeader) network = new Promise((resolve) => (networkAnswers = resolve));
+    // Deux morceaux chacun : l'appareil tient le premier, le réseau rend le second et dit la vraie taille.
+    const padded = (bytes: Uint8Array, extra: number) => {
+      const out = new Uint8Array(CHUNK_SIZE + extra);
+      out.set(bytes);
+      return out;
+    };
+    const old = padded(LARGE, 64);
+    served = padded(SMALL, 128);
+    let current = true;
+    const disk = {
+      has: (index: number) => current && index === 0,
+      read: async () => old.slice(0, CHUNK_SIZE),
+      verify: (size: number) => (current = size === old.length),
+    };
+    const { probePlaybackPath } = await import("@lumen/engine/remuxPlayback");
+    const before = opened.length;
+    readSecondChunk = true;
+    await expect(
+      probePlaybackPath({ streamUrl: `/stream/d-${afterHeader}.mkv`, knownSize: old.length, fileVersion: null, startSeconds: 0, disk: Promise.resolve(disk), onError: vi.fn() })
+    ).rejects.toThrow(/simulée/);
+    readSecondChunk = false;
+    const codecs = opened.slice(before).map((file) => file.tracks.map((t) => t.codecId).join());
+    served = SMALL;
+    const reference = (await open(`/stream/e-${afterHeader}.mkv`, null)).tracks.map((t) => t.codecId).join();
+    // L'écart se voit parfois avant même la fin de l'en-tête (la lecture en avance) : seule la dernière compte.
+    expect(codecs.at(-1)).toBe(reference);
+    expect((await open(`/stream/f-${afterHeader}.mkv`, null, LARGE.length)).tracks.map((t) => t.codecId).join()).toBe(reference);
   });
 });

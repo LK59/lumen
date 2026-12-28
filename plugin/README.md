@@ -20,9 +20,9 @@ Two parts:
   other plugins did to the same page is preserved. **No file is modified on disk**: disabling or removing the
   plugin gives them back unchanged.
 - It answers `/Lumen/Settings` (authenticated): does Lumen play for the user who asks, and are their playbacks
-  logged?
+  logged, and may Lumen move to a lighter version?
 - Its settings page (Dashboard > Lumen): the plugin on or off, Lumen playing or stepping aside, for all users or
-  only some, the playback log, and a one-click update.
+  only some, a lighter version on slow connections (off by default), the playback log, and a one-click update.
 - It keeps the playback log when it is turned on: each playback of the web client, with what the viewer waited
   for and the CPU time ffmpeg spent on the server. Unchecking "Play with Lumen" lets the regular player play
   while still logging, which is how "with" and "without" are compared on real playbacks.
@@ -70,7 +70,9 @@ with "Play with Lumen" unchecked. In the same folder: `reglages.mjs` (the settin
 strict Content Security Policy), `panneau.mjs` (the Playback Info panel), `saut-charge.mjs` (a seek inside what
 is already loaded), `ouverture.mjs` (an opening from the start or resumed, step by step), `cas-limites.mjs` (resume, seeks in a row, track change while paused, end of file, a source
 lost during playback or pause, a TV's user agent), `zone-illisible.mjs` (a damaged stretch in the file),
-`aac-refuse.mjs` (an AAC track the browser refuses to take as it is).
+`aac-refuse.mjs` (an AAC track the browser refuses to take as it is). `lien.sh` runs a title behind a throttled link and
+counts frozen frames and switches; its `rendre` gesture has Lumen hand the film over as if the link had failed, to follow
+the return.
 
 `tools/test-jellyfin.sh` takes `JF_IMAGE` (the Jellyfin image) and `JF_DATA` (one data folder per version
 tried), and `setup` prepares a fresh server: this is how each Jellyfin version is checked before a release.
@@ -82,6 +84,9 @@ tried), and `setup` prepares a fresh server: this is how each Jellyfin version i
   says so in the console, and the web client plays alone.
 - Subtitles are the web client's own: for a track of the file, the server extracts it on demand. Text subtitles
   are aligned with the picture; ASS and PGS lead it by about 0.2 s.
+- The lighter version has been checked in Chromium and Firefox only. In Safari, going to stereo sound and back rebuilds the
+  player's source, with a short visible cut that has not been tried on a real device yet. Changing the audio track, or a rebuild, while it plays
+  reopens the original file, which waits until a lighter version is ready again.
 - Apps that display the web client in a web view receive the same script. The Jellyfin iOS app has been used on
   an iPhone; in the Android app, Lumen applies when the web player is selected in the app's settings. On TVs and game consoles, recognised by their browser's user
   agent, Lumen leaves playback to the regular player.

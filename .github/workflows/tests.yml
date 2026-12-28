@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Engine (lumen-core)
-        run: docker run --rm -e npm_config_update_notifier=false -v "$PWD":/app -w /app/lumen-core node:26-alpine sh -c "npm ci --no-audit --no-fund && npx tsc --noEmit && npx vitest run"
+        run: docker run --rm -e npm_config_update_notifier=false -v "$PWD":/app -w /app/lumen-core node:26-alpine sh -c "npm ci --no-audit --no-fund && npx tsc --noEmit && npx vitest run && npm run pack"
       # Après le moteur : le pont est typé contre ses sources, dépendances comprises.
       - name: Bridge (plugin/web)
         run: docker run --rm -e npm_config_update_notifier=false -v "$PWD":/app -w /app/plugin/web node:26-alpine sh -c "npm ci --no-audit --no-fund && npx tsc --noEmit && npx vitest run"

@@ -4,7 +4,7 @@ import {
   unifiedAudioChannels,
 } from "@lumen/engine/remuxer";
 import type { MatroskaFile, MatroskaTrack, MediaSample } from "@lumen/engine/matroska";
-import type { ByteSource } from "@lumen/engine/byteSource";
+import { FileReplaced, type ByteSource } from "@lumen/engine/byteSource";
 
 // A stand-in transcoder, so the one property that matters here can be checked: what is released,
 // and when. The real one needs a decoder and an encoder that exist only in a browser.
@@ -12,7 +12,7 @@ const opened: { closed: boolean }[] = [];
 let transcoderCodec = "mp4a.40.2";
 let failNextFrames = false;
 /** Le prochain `AudioTranscoder.open` échoue — un navigateur sans encodeur. */
-let failNextOpen = false;
+let failNextOpen: boolean | Error = false;
 /** Le premier son vu à l'amorçage par le transcodeur suivant (§148). */
 let primedFirst: number | null = null;
 /** Ce que rend `framesUpTo`, et où on le lui a demandé — par défaut, rien. */
@@ -46,7 +46,9 @@ vi.mock("@lumen/engine/audioTranscode", async (importOriginal) => {
           },
         };
         if (failNextOpen) {
+          const cause = failNextOpen;
           failNextOpen = false;
+          if (cause instanceof Error) throw cause;
           throw new Error("Ce navigateur ne sait pas encoder de l'audio.");
         }
         opened.push(instance);
@@ -769,6 +771,69 @@ describe("Remuxer fragments", () => {
 });
 
 
+/** Les images d'un fragment, relues de ses boîtes : instants de décodage et de présentation, durées. */
+function readFragment(bytes: Uint8Array): { decode: number; duration: number }[] {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const find = (type: string) => {
+    for (let i = 4; i < bytes.length - 4; i++) if (String.fromCharCode(...bytes.subarray(i, i + 4)) === type) return i + 4;
+    throw new Error(type);
+  };
+  let decode = Number(dv.getBigUint64(find("tfdt") + 4));
+  const trun = find("trun");
+  return Array.from({ length: dv.getUint32(trun + 4) }, (_, i) => {
+    const duration = dv.getUint32(trun + 12 + i * 16);
+    const sample = { decode, duration };
+    decode += duration;
+    return sample;
+  });
+}
+
+/**
+ * Un groupe à cadence variable, avec des images B, remis en plusieurs lots (24/12/2026) : la dernière
+ * image d'un lot disait l'écart jusqu'à l'image suivante *montrée*, pas jusqu'à la suivante décodée.
+ * Au-delà du double, la norme MSE y voit une coupure et jette tout jusqu'à l'image clé suivante.
+ */
+describe("la jointure de deux lots d'un même groupe", () => {
+  afterEach(() => {
+    readerSamples = [];
+  });
+  const later = (timestampUs: number): MediaSample => ({ trackNumber: 1, timestampUs, durationUs: null, isKey: false, data: new Uint8Array([3, 0x02, 0x01, 0xaf]) });
+  const first = (): MediaSample => ({ ...idr(0), durationUs: null, data: new Uint8Array([3, 0x26, 0x01, 0xaf]) });
+  /** `shown[i]` : l'instant de la i-ème image montrée ; décodées par paires, la seconde d'abord. */
+  const group = (shown: number[]) => {
+    const out = [first()];
+    for (let i = 1; i + 1 < shown.length; i += 2) out.push(later(shown[i + 1]), later(shown[i]));
+    return out;
+  };
+  const fragments = async () => {
+    const remuxer = await open(null);
+    const out: { decode: number; duration: number }[][] = [];
+    for (let s = await remuxer.nextSegment(); s; s = await remuxer.nextSegment()) for (const f of s.video) out.push(readFragment(f));
+    remuxer.close();
+    return out;
+  };
+
+  it("à cadence variable, chaque lot mène exactement au suivant", async () => {
+    // Une image sur trois dure 125 ms, les autres 17.
+    const shown = [0];
+    while (shown.length < 401) shown.push(shown.at(-1)! + (shown.length % 3 === 0 ? 125_000 : 17_000));
+    readerSamples = group(shown);
+    const all = await fragments();
+    expect(all.length).toBeGreaterThan(4);
+    for (let i = 1; i < all.length; i++) {
+      const last = all[i - 1].at(-1)!;
+      expect(all[i][0].decode).toBe(last.decode + last.duration);
+    }
+  });
+
+  it("à cadence constante, chaque image garde sa durée", async () => {
+    readerSamples = group(Array.from({ length: 401 }, (_, i) => i * 40_000));
+    const all = await fragments();
+    expect(all.flat()).toHaveLength(401);
+    expect(all.flat().every((s) => s.duration === 40_000)).toBe(true);
+  });
+});
+
 describe("Remuxer streaming", () => {
   it("waits for the reordering depth, and no longer", async () => {
     const { __testing } = await import("@lumen/engine/remuxer");
@@ -1061,6 +1126,103 @@ describe("le son qui commence après l'image", () => {
     const other = await Remuxer.open(SOURCE, file, VIDEO, AUDIO_EN, { width: 1920, height: 1080 }, null, 600);
     expect(opened).toHaveLength(2);
     expect(other.audioLeadGap()).toBeNull();
+  });
+
+  /** Des images clés toutes les 40 ms, et le son jusqu'à `audioToUs` (24/12/2026). */
+  const short = (seconds: number, audioToUs: number) =>
+    [...Array.from({ length: seconds * 25 }, (_, i) => idr(i * 40_000)), ...Array.from({ length: Math.round(audioToUs / 21_333) }, (_, i) => aac(i * 21_333))].sort(
+      (a, b) => a.timestampUs - b.timestampUs
+    );
+  const CUED = (): MatroskaFile => ({ ...fresh(), cues: [0, 600].map((s) => ({ timeUs: s * 1e6, track: 1, clusterOffset: s })) as never });
+
+  it("une piste qui s'arrête avant l'image : dite manquante, et le pipeline suivant la ré-encode", async () => {
+    const file = fresh();
+    readerSamples = short(20, 6_000_000);
+    const remuxer = await Remuxer.open(SOURCE, file, VIDEO, AUDIO_FR, { width: 1920, height: 1080 });
+    expect(opened).toHaveLength(0);
+    const missing: [number, boolean][] = [];
+    for (let s = await remuxer.nextSegment(); s; s = await remuxer.nextSegment()) missing.push([s.endSeconds, remuxer.copiedSoundMissing]);
+    expect(missing.find(([, silent]) => silent)![0]).toBeGreaterThan(6);
+    expect(missing.filter(([end]) => end < 10).every(([, silent]) => !silent)).toBe(true);
+    expect(missing.at(-1)![1]).toBe(true);
+    remuxer.rememberMissingSound();
+    await Remuxer.open(SOURCE, file, VIDEO, AUDIO_FR, { width: 1920, height: 1080 });
+    expect(opened).toHaveLength(1);
+    expect(lastTranscoderArgs[6]).toBe(true);
+  });
+
+  it("une piste jusqu'au bout n'est jamais dite manquante", async () => {
+    readerSamples = short(20, 19_500_000);
+    const remuxer = await Remuxer.open(SOURCE, fresh(), VIDEO, AUDIO_FR, { width: 1920, height: 1080 });
+    while (await remuxer.nextSegment()) expect(remuxer.copiedSoundMissing).toBe(false);
+    expect(remuxer.copiedSoundMissing).toBe(false);
+  });
+
+  it("une image fixe de dix secondes, le son continu dessous : jamais dite manquante (24/12/2026)", async () => {
+    readerSamples = short(20, 19_500_000).filter((s) => s.trackNumber !== VIDEO.number || s.timestampUs <= 5_000_000 || s.timestampUs >= 15_000_000);
+    const remuxer = await Remuxer.open(SOURCE, fresh(), VIDEO, AUDIO_FR, { width: 1920, height: 1080 });
+    while (await remuxer.nextSegment()) expect(remuxer.copiedSoundMissing).toBe(false);
+  });
+
+  it("rouvrir comblerait-il le silence ? Non pour une piste qu'on ne ré-encode pas, ni après un essai sans effet (24/12/2026)", async () => {
+    const file = fresh();
+    readerSamples = short(20, 6_000_000);
+    const first = await Remuxer.open(SOURCE, file, VIDEO, AUDIO_FR, { width: 1920, height: 1080 });
+    expect(first.missingSoundFillable).toBe(true);
+    first.rememberMissingSound();
+    // Un navigateur sans encodeur : la copie d'avant, et la même au pipeline suivant.
+    failNextOpen = true;
+    const second = await Remuxer.open(SOURCE, file, VIDEO, AUDIO_FR, { width: 1920, height: 1080 });
+    expect(second.diagnostics().transcodedAudio).toBe(false);
+    expect(second.missingSoundFillable).toBe(false);
+    const aac71 = track({ number: 2, type: "audio", codecId: "A_AAC", codecPrivate: Uint8Array.from([0x11, 0xb8]), audio: { sampleRate: 48000, channels: 8 } });
+    const other = await Remuxer.open(SOURCE, fresh(), VIDEO, aac71, { width: 1920, height: 1080 });
+    expect(other.missingSoundFillable).toBe(false);
+  });
+
+  it("un fichier remplacé pendant l'ouverture du ré-encodage remonte tel quel, pas en « ré-encodage impossible »", async () => {
+    readerSamples = layout(2_500_000);
+    failNextOpen = new FileReplaced();
+    await expect(Remuxer.open(SOURCE, fresh(), VIDEO, AUDIO_FR, { width: 1920, height: 1080 })).rejects.toBeInstanceOf(FileReplaced);
+  });
+
+  it("ouvert dans la fin muette : ré-encodée d'emblée, sans retard au journal", async () => {
+    readerSamples = Array.from({ length: 200 }, (_, i) => idr(600_000_000 + i * 40_000));
+    const remuxer = await Remuxer.open(SOURCE, CUED(), VIDEO, AUDIO_FR, { width: 1920, height: 1080 }, null, 605);
+    expect(opened).toHaveLength(1);
+    expect(remuxer.audioLeadGap()).toBeNull();
+    expect(remuxer.diagnostics().transcodedAudio).toBe(true);
+  });
+
+  it("une piste copiée ré-encodée garde ses canaux, à côté de commentaires qui en ont moins", async () => {
+    const eac3 = track({ number: 2, type: "audio", codecId: "A_EAC3", audio: { sampleRate: 48000, channels: 6 } });
+    const dts = (number: number, channels: number) => track({ number, type: "audio", codecId: "A_DTS", audio: { sampleRate: 48000, channels } });
+    const file: MatroskaFile = { ...FILE, tracks: [VIDEO, eac3, dts(3, 2), dts(4, 1)] };
+    await Remuxer.open(SOURCE, file, VIDEO, eac3, { width: 1920, height: 1080 }, null, 0, { dialogue: "on" });
+    expect(lastTranscoderArgs[3]).toBe(6);
+    // Une piste ré-encodée d'office : la même unification qu'avant.
+    await Remuxer.open(SOURCE, file, VIDEO, file.tracks[3], { width: 1920, height: 1080 });
+    expect(lastTranscoderArgs[3]).toBe(2);
+    await Remuxer.open(SOURCE, { ...file, tracks: [VIDEO, eac3] }, VIDEO, eac3, { width: 1920, height: 1080 }, null, 0, { dialogue: "on" });
+    expect(lastTranscoderArgs[3]).toBeUndefined();
+  });
+
+  it("un film anamorphique : le rapport des pixels dans `pasp` et dans la largeur de `tkhd`", async () => {
+    readerSamples = layout(20_000);
+    const dvd = track({ ...VIDEO, video: { width: 720, height: 576, displayWidth: 1024, displayHeight: 576 } });
+    const init = async (video: MatroskaTrack) => (await Remuxer.open(SOURCE, fresh(), video, null, { width: 720, height: 576 })).plan().videoInit;
+    const at = (bytes: Uint8Array, type: string) => {
+      const found = bytes.findIndex((_, i) => String.fromCharCode(...bytes.subarray(i, i + 4)) === type);
+      return found < 0 ? null : new DataView(bytes.buffer, bytes.byteOffset + found + 4);
+    };
+    const bytes = await init(dvd);
+    expect([at(bytes, "pasp")!.getUint32(0), at(bytes, "pasp")!.getUint32(4)]).toEqual([64, 45]);
+    // tkhd version 0 : 76 octets de champs, puis la largeur en 16.16.
+    expect(at(bytes, "tkhd")!.getUint32(76) / 65536).toBe(1024);
+    // Pixels carrés : à l'octet près le segment d'avant.
+    const square = await init(track({ ...VIDEO, video: { width: 720, height: 576, displayWidth: 720, displayHeight: 576 } }));
+    expect(square).toEqual(await init(track({ ...VIDEO, video: { width: 720, height: 576 } })));
+    expect(at(square, "pasp")).toBeNull();
   });
 
   it("l'AC-3 copié n'est pas lu deux fois : la sonde du trou est celle qui décrit la piste", async () => {

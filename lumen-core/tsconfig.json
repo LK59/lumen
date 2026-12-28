@@ -16,6 +16,6 @@
       "@lumen/*": ["./src/*"]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.mts", "tests/**/*.ts", "tests/**/*.tsx", "benches/**/*.ts", "*.ts"],
+  "include": ["src/**/*.ts", "src/**/*.mts", "tests/**/*.ts", "tests/**/*.tsx", "benches/**/*.ts", "examples/**/*.ts", "*.ts"],
   "exclude": ["node_modules", "dist"]
 }

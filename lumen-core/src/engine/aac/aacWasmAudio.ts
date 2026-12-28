@@ -9,12 +9,15 @@
 // de FFmpeg, lui, lit le PCE ; son ordre de sortie pour cette forme est celui qui a été mesuré
 // (`MEASURED_DECODED_ORDERS`, aacConfig.ts), et la suite est le chemin du TrueHD : ré-encodé.
 //
-// La lecture des blocs suit celle du TrueHD (truehd/truehdAudio.ts), dont elle reprend le découpage
-// dans le temps (`contiguousAudio`) : le même lecteur Matroska, le même cache d'octets. Le module
-// TrueHD lui-même n'est pas touché.
+// Le découpage dans le temps est celui du TrueHD (`contiguousAudio`) ; les paquets, ceux de toutes les
+// autres pistes (`audioPacketsFrom`, 24/12/2026) : les trames d'un bloc laçé y ont chacune leur
+// instant, et une piste plus courte que le film y est dite muette au lieu d'être cherchée jusqu'à la
+// fin du fichier. La copie de la boucle du TrueHD n'avait ni l'un ni l'autre : un saut au milieu d'un
+// bloc de huit trames perdait le bloc entier.
 import type { ByteSource } from "../byteSource";
-import { clusterOffsetForTime, type MatroskaFile, type MatroskaTrack } from "../matroska";
-import { createSampleReader, openMediaFile } from "../mediaFile";
+import type { MatroskaFile, MatroskaTrack } from "../matroska";
+import { openMediaFile } from "../mediaFile";
+import { audioPacketsFrom, newAudioDemuxStats, silentUntil } from "../audioDemux";
 import type { DecodedAudio } from "../softwareAudio";
 import { contiguousAudio } from "../truehd/truehdAudio";
 import { yieldToBrowser } from "../truehd/truehdDecoder";
@@ -56,8 +59,12 @@ export async function openWasmAacTrack(source: ByteSource, trackNumber: number, 
     const mine = ++generation;
     core.reset();
     const fromUs = Math.max(0, fromSeconds) * 1e6;
-    const start = clusterOffsetForTime(file, Math.max(0, fromUs - PREROLL_US)) ?? file.firstClusterOffset ?? file.segmentDataStart;
-    const reader = createSampleReader(source, file, start);
+    const abandoned = () => closed || mine !== generation;
+    const packets = audioPacketsFrom(source, file, track.number, (fromUs - PREROLL_US) / 1e6, newAudioDemuxStats(), {
+      get stopped() {
+        return abandoned();
+      },
+    });
     let blocks: Uint8Array[] = [];
     let times: number[] = [];
     let dropFirst = true;
@@ -71,7 +78,7 @@ export async function openWasmAacTrack(source: ByteSource, trackNumber: number, 
         dropFirst = false;
         const firstIndex = batch.frames.findIndex((n) => n > 0);
         if (firstIndex >= 0) {
-          const skip = batch.frames[firstIndex] * batch.channels;
+          const skip = batch.frames[firstIndex] * (batch.mixed?.channels[firstIndex] ?? batch.channels);
           batch.frames[firstIndex] = 0;
           batch.pcm = batch.pcm.subarray(skip);
         }
@@ -83,14 +90,22 @@ export async function openWasmAacTrack(source: ByteSource, trackNumber: number, 
       return pieces;
     };
 
-    for (;;) {
-      if (closed || mine !== generation) return;
-      const sample = await reader.next();
-      if (!sample) break;
-      if (sample.trackNumber !== track.number) continue;
-      if (sample.timestampUs < fromUs - PREROLL_US) continue;
-      blocks.push(sample.data);
-      times.push(sample.timestampUs);
+    for await (const packet of packets) {
+      if (abandoned()) return;
+      const at = Math.round(packet.timestamp * 1e6);
+      if (packet.silent) {
+        if (blocks.length > 0) {
+          const rest = await decodeBatch();
+          if (!rest || abandoned()) return;
+          for (const piece of rest) yield piece;
+        }
+        yield silentUntil(packet.timestamp, format.numberOfChannels, format.sampleRate);
+        continue;
+      }
+      // Le dernier paquet d'avant l'amorçage, que `audioPacketsFrom` rend toujours : inutile ici.
+      if (at < fromUs - PREROLL_US) continue;
+      blocks.push(packet.data);
+      times.push(at);
       if (times[times.length - 1] - times[0] < BATCH_US) continue;
       const pieces = await decodeBatch();
       if (!pieces || closed || mine !== generation) return;

@@ -65,6 +65,36 @@ A classic script (`lumen-jellyfin.js`), executed before the web client's own scr
    in three minutes. Past that, or at once when opening fails or the file has an unreadable stretch, it is a
    playback error for the web client, which renegotiates a transcode and resumes at the same position.
 
+   When every recent loss came from the network, and "Lighter version on slow connections" is on, the bridge does
+   two more things (`linkReturn.ts`):
+   - **It announces a bitrate the link can hold.** The web client asks the player for `getMaxStreamingBitrate()`
+     before its own setting: the bridge answers there with a share of the rate just received, for that negotiation only.
+     The viewer's setting, in the browser's storage, is never written. Left alone, the web client asks again for the
+     rate it measured when the film started.
+   - **It takes the film back.** After one minute, two `Range` probes of the file ten seconds apart (3 seconds and 32 MB
+     at most each) must both show 1.3 times the file's bitrate. The file is then opened 5 to 25 seconds ahead while the
+     transcode plays, and its first stretch is read in advance (the probe's `prepare` option,
+     [engine side](../lumen-core/docs/ENGINE.md#opening-ahead-of-time)). The return goes ahead one second early when all of it
+     is in memory, at the chosen second when half of it is; two seconds later with less than that, it is given up. A pause, a
+     seek, or a transcode down to six seconds of buffer cancels it and cuts its requests. The bridge
+     has the web client renegotiate with the audio track unchanged, the one call that
+     neither writes the quality setting nor measures the link again. A film handed over again within ten minutes doubles
+     the wait, up to ten minutes. No return while paused, seeking, in picture-in-picture, in iOS full screen, on AirPlay,
+     in a hidden page, or in the last two minutes; never when the file or a decoder was the cause. If a function of the
+     web client this relies on is missing, nothing happens and the regular player keeps the film.
+
+7. **It watches the link** when "Lighter version on slow connections" is on. The probe is opened with `fluid: true`
+   and a `FluidSwitch` runs beside the playback ([engine side](../lumen-core/docs/ENGINE.md#changing-the-source-while-the-film-plays)).
+   The bridge brings only the negotiation (`lighter.ts`): a `PlaybackInfo` request of its own, with a profile that
+   accepts H.264 in SDR and the audio codec already playing (stereo AAC below 1.5 Mb/s, where the bridge also lowers the
+   audio bitrate in the address the server returns: no profile setting decides it), then `DELETE /Videos/ActiveEncodings` for that session alone.
+   Jellyfin sends the playlist uncompressed, 1.4 MB for a two-hour film: 23 s of frozen picture at 0.5 Mb/s before the first segment. The
+   plugin compresses it on the way out (`PlaylistMiddleware.cs`, 20 KB), only for the addresses the bridge marks with `LumenLighter`.
+   The web client is told nothing: same element, same clock, so its subtitles, position and reports carry on. In Safari the
+   sound may have to change codec, which takes a short cut where the element's own clock reads 0: `clock.ts` answers the web client
+   with the engine's position, so progress reports and relative seeks never start from the beginning.
+   The "Playback Info" panel says which version is on screen, its real bitrate, and what comes next (`lighterStats`).
+
 It also measures every playback it is chosen for, whether Lumen or the regular player does the playing, and
 sends the result to the plugin when its playback log is on.
 
@@ -84,6 +114,10 @@ sends the result to the plugin when its playback log is on.
   patience (48 seconds), after which the bridge reopens the file once the network is back.
 - **The audio track Jellyfin designates** is found by its rank among the file's audio streams. Jellyfin's stream
   indexes and the container's track numbers do not match.
+- **The audio codec does not change with the source.** Safari does not survive a codec change in a live buffer; when
+  the link leaves no choice, the engine rebuilds the source instead. At low
+  bitrates the server caps audio at 448 kb/s and would re-encode an E-AC-3 track at 640: the bridge raises that cap in the
+  address it was given and takes the difference from the picture.
 - **The token** is sent as a header (`Authorization: MediaBrowser Token="..."`) on every request, and never put
   in the address.
 

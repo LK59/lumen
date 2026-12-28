@@ -8,7 +8,8 @@
 #   tools/test-jellyfin.sh setup     # sur un serveur vierge : compte de banc, bibliothèques, premier scan
 #
 # JF_DATA (défaut test-jellyfin) : le dossier de données, pour garder un serveur par version essayée.
-# JF_IMAGE : l'image de Jellyfin. MEDIA_ROOT : le dossier des médias sur l'hôte.
+# JF_IMAGE : l'image de Jellyfin. MEDIA_ROOT : le dossier des médias sur l'hôte. PLUGIN_DIST : le dossier
+# construit à installer, pour essayer une autre branche que celle-ci (`tools/banc-lien.sh`).
 #
 # Ce qu'il monte :
 # - les dossiers listés dans $DATA/dossiers.txt (un chemin par ligne, sous MEDIA_ROOT), en
@@ -24,7 +25,8 @@
 # Processeur et mémoire bornés : un banc oublié ne prend pas la machine.
 set -eu
 cd "$(dirname "$0")/.."
-NAME=lumen-test-jellyfin
+# JF_NAME et JF_PORT : un second serveur à côté, quand un autre banc tient déjà le premier.
+NAME="${JF_NAME:-lumen-test-jellyfin}"
 # Le dossier de données de ce serveur. Un par version de Jellyfin essayée : sa base ne revient pas en
 # arrière, et une version plus ancienne ne relit pas celle d'une plus récente.
 DATA="${JF_DATA:-test-jellyfin}"
@@ -39,13 +41,14 @@ IMAGE="${JF_IMAGE:-lscr.io/linuxserver/jellyfin:latest}"
 case "${1:-}" in
   up)
     docker rm -f "$NAME" >/dev/null 2>&1 || true
-    mkdir -p $DATA/config $DATA/transcode
+    # lumen-core/dist aussi : monté sans exister, Docker le créerait au nom de root et plus rien ne s'y construirait.
+    mkdir -p $DATA/config $DATA/transcode lumen-core/dist
     set --
     while IFS= read -r dir; do
       [ -n "$dir" ] || continue
       set -- "$@" -v "$MEDIA_ROOT/$dir:/media/$dir:ro"
     done < $DATA/dossiers.txt
-    docker run -d --name "$NAME" --cpus="${JF_CPUS:-6}" --memory=8g -p "127.0.0.1:$PORT:8096" \
+    docker run -d --name "$NAME" --cpus="${JF_CPUS:-4}" --memory=8g -p "127.0.0.1:$PORT:8096" \
       -e PUID="$(id -u)" -e PGID="$(id -g)" -e TZ=Europe/Paris \
       -v "$PWD/$DATA/config:/config" -v "$PWD/$DATA/transcode:/transcode" \
       -v "$PWD/lumen-core/test-page/index.html:/usr/share/jellyfin/web/lumen-test/index.html:ro" \
@@ -71,7 +74,7 @@ case "${1:-}" in
     # Un seul dossier Lumen à la fois : deux versions côte à côte, et Jellyfin choisit seul laquelle charger.
     rm -rf $DATA/config/data/plugins/Lumen_* $DATA/config/data/plugins/Lumen
     mkdir -p $DATA/config/data/plugins
-    cp -r plugin/dist/Lumen_* $DATA/config/data/plugins/
+    cp -r "${PLUGIN_DIST:-plugin/dist}"/Lumen_* $DATA/config/data/plugins/
     exec "$0" up
     ;;
   noplugin)
@@ -98,7 +101,11 @@ case "${1:-}" in
     USERID=$(printf '%s' "$R" | python3 -c 'import sys,json;print(json.load(sys.stdin)["User"]["Id"])')
     (umask 077; printf 'JF_URL=%s\nJF_USER=banc\nJF_PASSWORD=%s\nJF_TOKEN=%s\nJF_USERID=%s\n' "$B" "$PW" "$TOKEN" "$USERID" > "$DATA/admin.env")
     A="Authorization: MediaBrowser Token=\"$TOKEN\""
-    OPTS='{"LibraryOptions":{"EnableRealtimeMonitor":false,"EnableChapterImageExtraction":false,"ExtractChapterImagesDuringLibraryScan":false,"EnableTrickplayImageExtraction":false,"SaveLocalMetadata":false,"SaveSubtitlesWithMedia":false,"SaveLyricsWithMedia":false,"SaveTrickplayWithMedia":false,"MetadataSavers":[],"PathInfos":[]}}'
+    # Aucun fournisseur de fiches ni d'images : le scan enverrait le nom des films à des services tiers, et le
+    # banc n'en a pas l'usage.
+    NONE='"MetadataFetchers":[],"MetadataFetcherOrder":[],"ImageFetchers":[],"ImageFetcherOrder":[]'
+    TYPES="[{\"Type\":\"Movie\",$NONE},{\"Type\":\"Series\",$NONE},{\"Type\":\"Season\",$NONE},{\"Type\":\"Episode\",$NONE}]"
+    OPTS='{"LibraryOptions":{"TypeOptions":'"$TYPES"',"EnableRealtimeMonitor":false,"EnableChapterImageExtraction":false,"ExtractChapterImagesDuringLibraryScan":false,"EnableTrickplayImageExtraction":false,"SaveLocalMetadata":false,"SaveSubtitlesWithMedia":false,"SaveLyricsWithMedia":false,"SaveTrickplayWithMedia":false,"MetadataSavers":[],"PathInfos":[]}}'
     for lib in "Films movies movies" "Series tvshows tv"; do
       set -- $lib
       [ -d "$MEDIA_ROOT/$3" ] && grep -q "^$3/" "$DATA/dossiers.txt" || continue

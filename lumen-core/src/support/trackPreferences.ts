@@ -21,6 +21,8 @@ export interface NamedTrack {
   name: string | null;
   isDefault: boolean;
   isForced: boolean;
+  /** Le drapeau « malentendants » du conteneur, quand l'appelant le connaît — voir `PlayerTrack`. */
+  isHearingImpaired?: boolean;
 }
 
 /**
@@ -256,8 +258,7 @@ function rank<T extends NamedTrack>(
      * le drapeau du fichier, puis l'ordre des pistes. Le drapeau garde son rôle — départager deux
      * pistes que rien d'autre ne sépare — et le perd là où il n'avait pas à l'avoir.
      *
-     * Rien ne change pour les sous-titres : ils n'ont pas de canaux, donc la comparaison est
-     * toujours nulle et `isDefault` tranche exactement comme avant.
+     * Les sous-titres ne passent pas par ici : `chooseSubtitleTrack` a son propre ordre.
      *
      * **Les canaux livrés, puis la copie** — depuis le 29/09/2026 (audit P5). « La plus riche »
      * comptait les canaux de la source. Sur un iPhone, la TrueHD 7.1 d'un film passait donc
@@ -336,7 +337,11 @@ export function chooseSubtitleTrack<T extends NamedTrack>(
 
   // Only the forced ones, which exist to translate a sign or a line spoken in another language
   // inside a film the viewer otherwise understands.
-  if (mode === "OnlyForced") return inWanted.find(isForcedTrack) ?? null;
+  // Without a subtitle language, the forced track of the language being heard, and no other: the
+  // file's first one came on in any language — English forced lines under a French film
+  // (24/12/2026). The same rule as `Default` just below.
+  const forcedAsHeard = () => tracks.find((track) => isForcedTrack(track) && spoken !== null && trackLanguage(track) === spoken);
+  if (mode === "OnlyForced") return (wanted ? inWanted.find(isForcedTrack) : forcedAsHeard()) ?? null;
 
   // No subtitle language on the account: nothing says which language to show, so only the file's
   // own flags can — which is Jellyfin's definition of `Default`, and what the server player does.
@@ -346,11 +351,7 @@ export function chooseSubtitleTrack<T extends NamedTrack>(
   // A forced track translates the lines foreign *to the audio being heard*: a French forced track
   // belongs to the French dub, and under English audio it would caption lines nobody needs.
   if (!wanted && mode !== "Always") {
-    return (
-      tracks.find((track) => isForcedTrack(track) && spoken !== null && trackLanguage(track) === spoken) ??
-      tracks.find((track) => track.isDefault) ??
-      null
-    );
+    return forcedAsHeard() ?? tracks.find((track) => track.isDefault) ?? null;
   }
 
   // Nothing to translate: the film is already being heard in the language the subtitles would
@@ -363,5 +364,17 @@ export function chooseSubtitleTrack<T extends NamedTrack>(
   // A full track first: at this point the viewer is being shown subtitles because they cannot
   // follow the audio, and a forced track carries only the handful of lines the film itself
   // treats as foreign.
-  return inWanted.find((track) => !isForcedTrack(track)) ?? inWanted[0];
+  const full = inWanted.filter((track) => !isForcedTrack(track));
+  if (full.length === 0) return inWanted[0];
+  // `Always` sans langue : la première piste du fichier, comme avant — un départage y changerait la
+  // langue montrée, que rien ne demande.
+  if (!wanted) return full[0];
+  /**
+   * Dans la langue voulue, la piste ordinaire d'abord (24/12/2026) : un fichier qui range « Commentary »
+   * ou « English (SDH) » avant « English » allumait les sous-titres du commentaire, ou ceux qui
+   * décrivent les bruits. Ni l'un ni l'autre n'est écarté : seul de sa langue, il reste le choix.
+   * Ensuite le drapeau du fichier, puis son ordre (`sort` est stable).
+   */
+  const asides = (track: T) => (isCommentary(track) ? 2 : 0) + (track.isHearingImpaired || titleSaysHearingImpaired(track.name) ? 1 : 0);
+  return [...full].sort((a, b) => asides(a) - asides(b) || Number(b.isDefault) - Number(a.isDefault))[0];
 }

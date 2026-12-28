@@ -103,6 +103,24 @@ describe("les bornes du démultiplexeur MP4 (F77)", () => {
     expect(file.mp4!.tracks).toHaveLength(1);
   });
 
+  it("refuse une coupe sans ré-encodage, dont la liste de montage met des images avant zéro (24/12/2026)", async () => {
+    const shifted = (ticks: number) => {
+      const bytes = fixture("a-faststart.mp4").slice();
+      const dv = new DataView(bytes.buffer);
+      const moov = boxes(bytes, 0, bytes.length).find((b) => b.type === "moov")!;
+      const video = boxes(bytes, moov.body, moov.end).find((b) => b.type === "trak")!;
+      const edts = boxes(bytes, video.body, video.end).find((b) => b.type === "edts")!;
+      const elst = boxes(bytes, edts.body, edts.end).find((b) => b.type === "elst")!;
+      // Version 0 : version et drapeaux, compte, puis durée et media_time de la première entrée.
+      dv.setInt32(elst.body + 12, dv.getInt32(elst.body + 12) + ticks);
+      return new MemoryByteSource(bytes);
+    };
+    await expect(parseMp4(shifted(20_000))).rejects.toBeInstanceOf(Mp4Refusal);
+    await expect(parseMp4(shifted(20_000))).rejects.toThrow(/coupe sans ré-encodage/);
+    // Un tick de trop n'est pas une coupe.
+    expect((await parseMp4(shifted(1))).cues.length).toBeGreaterThan(0);
+  });
+
   it("lit toujours les fichiers d'essai à l'identique", async () => {
     for (const name of ["a-faststart.mp4", "b-moov-end.mp4", "c-hevc-multi.mp4"]) {
       const file = await parseMp4(new MemoryByteSource(fixture(name)));

@@ -60,7 +60,12 @@ export interface MatroskaTrack {
   isHearingImpaired: boolean;
   isEnabled: boolean;
   defaultDurationNs: number | null;
-  video?: { width: number; height: number; displayWidth?: number; displayHeight?: number; colour?: TrackColour };
+  /**
+   * `displayWidth` et `displayHeight` : la taille d'affichage que dit le conteneur, dans son unité —
+   * seul leur rapport compte. `pixelAspect` : la paire `pasp` d'un MP4, telle quelle. Voir
+   * `pixelAspectOf` (mp4SampleEntries.ts).
+   */
+  video?: { width: number; height: number; displayWidth?: number; displayHeight?: number; pixelAspect?: [number, number]; colour?: TrackColour };
   /**
    * L'enregistrement de configuration Dolby Vision, tel que le conteneur le porte.
    *
@@ -133,6 +138,8 @@ export interface MediaSample {
 }
 
 const NS_PER_US = 1000;
+/** `DisplayUnit` : la taille d'affichage n'est dans aucune unité connue. */
+const DISPLAY_UNIT_UNKNOWN = 4;
 const DEFAULT_TIMESTAMP_SCALE_NS = 1_000_000; // Matroska's default: 1 ms per tick
 
 function trackTypeOf(raw: number): MatroskaTrack["type"] {
@@ -246,7 +253,25 @@ export async function followSeekHeadLink(source: ByteSource, segmentDataStart: n
   for (const [id, position] of found) if (!positions.has(id)) positions.set(id, position);
 }
 
-async function parseTrackEntry(source: ByteSource, start: number, end: number): Promise<MatroskaTrack | null> {
+/**
+ * `FlagDefault` absent vaut 1 : c'est la valeur par défaut de la spécification, comme « eng » pour la
+ * langue (plus bas). ffmpeg n'écrit l'élément que pour dire 0 ; lu comme « pas par défaut », un
+ * fichier dont la piste par défaut n'était pas la première s'ouvrait sur la première, en VF au lieu
+ * de la VO (24/12/2026).
+ *
+ * Pour les sous-titres, seulement si une piste de sous-titres du fichier écrit le drapeau : un
+ * multiplexeur qui ne l'écrit jamais les dirait tous par défaut, et le premier s'allumerait chez les
+ * comptes en mode « Default » sans langue — l'arabe sous un film anglais du 24/09/2026.
+ */
+function settleDefaultFlags(tracks: MatroskaTrack[], undeclared: ReadonlySet<MatroskaTrack>): void {
+  const subtitlesDeclare = tracks.some((t) => t.type === "subtitle" && !undeclared.has(t));
+  for (const track of tracks) {
+    if (undeclared.has(track)) track.isDefault = track.type !== "subtitle" || subtitlesDeclare;
+  }
+}
+
+/** `undeclared` reçoit la piste quand elle n'écrit pas `FlagDefault` — voir `settleDefaultFlags`. */
+async function parseTrackEntry(source: ByteSource, start: number, end: number, undeclared: Set<MatroskaTrack>): Promise<MatroskaTrack | null> {
   const track: MatroskaTrack = {
     number: 0,
     type: "other",
@@ -276,6 +301,7 @@ async function parseTrackEntry(source: ByteSource, start: number, end: number): 
    * deux lectures du même fichier était précisément le défaut.
    */
   let langueDeclaree = false;
+  undeclared.add(track);
 
   await forEachChild(source, start, end, async (el) => {
     switch (el.id) {
@@ -305,6 +331,7 @@ async function parseTrackEntry(source: ByteSource, start: number, end: number): 
         break;
       case ID.FlagDefault:
         track.isDefault = readUint(await payload(source, el)) === 1;
+        undeclared.delete(track);
         break;
       case ID.FlagHearingImpaired:
         track.isHearingImpaired = readUint(await payload(source, el)) === 1;
@@ -344,12 +371,19 @@ async function parseTrackEntry(source: ByteSource, start: number, end: number): 
       }
       case ID.Video: {
         const video = { width: 0, height: 0 } as NonNullable<MatroskaTrack["video"]>;
+        // Une taille d'affichage « inconnue », ou celle d'une image à recadrer — ce que ce lecteur ne fait
+        // pas : son rapport n'est alors pas celui des pixels (24/12/2026).
+        let displayMisleads = false;
         await forEachChild(source, el.offset, el.offset + (el.size ?? 0), async (v) => {
           switch (v.id) {
             case ID.PixelWidth: video.width = readUint(await payload(source, v)); break;
             case ID.PixelHeight: video.height = readUint(await payload(source, v)); break;
             case ID.DisplayWidth: video.displayWidth = readUint(await payload(source, v)); break;
             case ID.DisplayHeight: video.displayHeight = readUint(await payload(source, v)); break;
+            case ID.DisplayUnit: if (readUint(await payload(source, v)) === DISPLAY_UNIT_UNKNOWN) displayMisleads = true; break;
+            case ID.PixelCropTop: case ID.PixelCropBottom: case ID.PixelCropLeft: case ID.PixelCropRight:
+              if (readUint(await payload(source, v)) > 0) displayMisleads = true;
+              break;
             case ID.Colour: {
               const colour: TrackColour = {};
               await forEachChild(source, v.offset, v.offset + (v.size ?? 0), async (c) => {
@@ -404,6 +438,10 @@ async function parseTrackEntry(source: ByteSource, start: number, end: number): 
           }
           return "continue";
         });
+        if (displayMisleads) {
+          delete video.displayWidth;
+          delete video.displayHeight;
+        }
         track.video = video;
         break;
       }
@@ -565,6 +603,8 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
     segmentSized: segment.size !== null,
     firstClusterOffset: null,
   };
+  /** Les pistes qui n'écrivent pas `FlagDefault` — voir `settleDefaultFlags`. */
+  const undeclared = new Set<MatroskaTrack>();
 
   // Positions recorded by the SeekHead, so Tracks/Cues can be jumped to directly. Without it the
   // walk below still finds them, it just has to step over more elements.
@@ -598,7 +638,7 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
         const buffered = await heldWhole(source, el.offset, end);
         await forEachChild(buffered, el.offset, end, async (entry) => {
           if (entry.id !== ID.TrackEntry) return "continue";
-          const track = await parseTrackEntry(buffered, entry.offset, entry.offset + (entry.size ?? 0));
+          const track = await parseTrackEntry(buffered, entry.offset, entry.offset + (entry.size ?? 0), undeclared);
           if (track) file.tracks.push(track);
           return "continue";
         });
@@ -672,7 +712,7 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
         const buffered = await heldWhole(source, tracks.offset, end);
         await forEachChild(buffered, tracks.offset, end, async (entry) => {
           if (entry.id !== ID.TrackEntry) return "continue";
-          const track = await parseTrackEntry(buffered, entry.offset, entry.offset + (entry.size ?? 0));
+          const track = await parseTrackEntry(buffered, entry.offset, entry.offset + (entry.size ?? 0), undeclared);
           if (track) file.tracks.push(track);
           return "continue";
         });
@@ -681,6 +721,7 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
   }
 
   if (file.tracks.length === 0) throw new Error("Aucune piste lisible dans ce fichier.");
+  settleDefaultFlags(file.tracks, undeclared);
   // Un point d'index qui désigne un octet au-delà du segment ne désigne rien : un saut à son
   // instant ouvrait la lecture hors du fichier, que le lecteur d'échantillons prend pour une fin
   // normale — le film s'arrêtait là sans zone illisible ni message (audit externe du 04/12/2026 ;

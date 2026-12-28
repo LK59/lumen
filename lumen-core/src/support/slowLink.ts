@@ -75,6 +75,16 @@ export interface SlowLink {
 export interface LinkMeasure {
   bytes: number;
   receivingMs: number;
+  /**
+   * Le débit, quand `bytes / receivingMs` le sous-estime : des morceaux de taille connue sont encore en vol,
+   * et ce qui en est déjà arrivé n'est pas compté — voir `LinkMeter.measure`. Absent sinon.
+   */
+  bps?: number;
+}
+
+/** Le débit d'une mesure, en bits par seconde — le seul calcul, pour la décision, l'écran et le journal. */
+export function linkBps(measure: LinkMeasure): number {
+  return measure.bps ?? (measure.bytes * 8) / (measure.receivingMs / 1000);
 }
 
 /**
@@ -91,7 +101,7 @@ export function slowLinkVerdict(measure: LinkMeasure | null | undefined, needBps
     if (!Number.isFinite(bytes) || !Number.isFinite(receivingMs)) return null;
     if (receivingMs < MIN_MEASURED_MS) return null;
     if (bytes < MIN_RECEIVED_BYTES) return null;
-    const recvBps = (bytes * 8) / (receivingMs / 1000);
+    const recvBps = linkBps(measure);
     if (!(recvBps < SLOW_SHARE * needBps)) return null;
     return { recvBps, needBps, measuredMs: receivingMs, bytes };
   } catch {
@@ -144,6 +154,20 @@ export interface MeteredRequest {
 interface Tracked {
   headersAt: number | null;
   endAt: number | null;
+  /** Ce que cette requête doit livrer, quand elle est comptée d'un bloc à l'arrivée ; `null` au fil de l'eau. */
+  expected: number | null;
+}
+
+/** L'union de ces intervalles, en millisecondes : chaque instant une fois. */
+function unionMs(spans: (readonly [number, number])[]): number {
+  let total = 0;
+  let end = -Infinity;
+  for (const [a, b] of spans.filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0])) {
+    if (b <= end) continue;
+    total += b - Math.max(a, end);
+    end = b;
+  }
+  return total;
 }
 
 /**
@@ -160,8 +184,9 @@ export class LinkMeter {
 
   constructor(private readonly clock: () => number = () => Date.now()) {}
 
-  open(): MeteredRequest {
-    const tracked: Tracked = { headersAt: null, endAt: null };
+  /** `expected` : la taille attendue, pour une requête que `received` ne comptera qu'une fois entière. */
+  open(expected?: number): MeteredRequest {
+    const tracked: Tracked = { headersAt: null, endAt: null, expected: typeof expected === "number" && expected > 0 ? expected : null };
     try {
       // Borné : une ouverture fait quelques dizaines de requêtes ; au-delà, les plus vieilles sortent.
       if (this.requests.length >= 400) this.requests.splice(0, 200);
@@ -213,17 +238,8 @@ export class LinkMeter {
       for (let i = this.arrivals.length - 1; i >= 0 && this.arrivals[i][0] > from; i--) bytes += this.arrivals[i][1];
       const spans = this.requests
         .filter((r) => r.headersAt !== null)
-        .map((r) => [Math.max(r.headersAt as number, from), r.endAt ?? at] as const)
-        .filter(([a, b]) => b > a)
-        .sort((x, y) => x[0] - y[0]);
-      let receivingMs = 0;
-      let end = -Infinity;
-      for (const [a, b] of spans) {
-        if (b <= end) continue;
-        receivingMs += b - Math.max(a, end);
-        end = b;
-      }
-      return { bytes, receivingMs };
+        .map((r) => [Math.max(r.headersAt as number, from), r.endAt ?? at] as const);
+      return { bytes, receivingMs: unionMs(spans) };
     } catch {
       return { bytes: 0, receivingMs: 0 };
     }
@@ -245,21 +261,28 @@ export class LinkMeter {
    * Ce qui a été reçu, et l'union des intervalles de réception — chaque instant une fois, quel que
    * soit le nombre de requêtes en vol en même temps : six requêtes parallèles partagent un lien,
    * elles ne le multiplient pas.
+   *
+   * Des morceaux de taille connue encore en vol (lecteur natif, comptés d'un bloc) : `bps` dit le débit que
+   * les octets comptés sous-estiment. Une ouverture depuis le début en lance six à la fois, qui se partagent
+   * le lien et finissent ensemble — jusqu'à 6 Mio reçus restaient invisibles, un lien à 5,5 Mbit/s était lu
+   * à 1,5 et l'ouverture basculait à 11 s en 720p (24/12/2026). Le débit est pris jusqu'à la dernière
+   * arrivée, sans jamais dépasser ce que le lien a pu livrer au plus (les octets reçus, plus tout ce qui est
+   * en vol, sur tout le temps) : un lien qui se tait après une rafale retombe donc quand même.
    */
   measure(): LinkMeasure {
     try {
       const at = this.clock();
       const spans = this.requests
         .filter((r) => r.headersAt !== null)
-        .map((r) => [r.headersAt as number, r.endAt ?? at] as const)
-        .filter(([a, b]) => b > a)
-        .sort((x, y) => x[0] - y[0]);
-      let receivingMs = 0;
-      let end = -Infinity;
-      for (const [a, b] of spans) {
-        if (b <= end) continue;
-        receivingMs += b - Math.max(a, end);
-        end = b;
+        .map((r) => [r.headersAt as number, r.endAt ?? at] as const);
+      const receivingMs = unionMs(spans);
+      let pending = 0;
+      for (const r of this.requests) if (r.headersAt !== null && r.endAt === null) pending += r.expected ?? 0;
+      const last = this.arrivals[this.arrivals.length - 1]?.[0];
+      if (pending > 0 && last !== undefined && receivingMs > 0) {
+        const untilLast = unionMs(spans.map(([a, b]) => [a, Math.min(b, last)] as const));
+        const most = ((this.bytes + pending) * 8) / (receivingMs / 1000);
+        if (untilLast > 0) return { bytes: this.bytes, receivingMs, bps: Math.min((this.bytes * 8) / (untilLast / 1000), most) };
       }
       return { bytes: this.bytes, receivingMs };
     } catch {
@@ -288,26 +311,24 @@ export function disarmOpeningMeter(meter: LinkMeter): void {
   if (openingMeter === meter) openingMeter = null;
 }
 
-/** La requête qui part, suivie si une ouverture est en cours ; `null` sinon. */
-export function meterOpeningRequest(): MeteredRequest | null {
+/** La requête qui part, de cette taille, suivie si une ouverture est en cours ; `null` sinon. */
+export function meterOpeningRequest(expected?: number): MeteredRequest | null {
   try {
-    return openingMeter?.open() ?? null;
+    return openingMeter?.open(expected) ?? null;
   } catch {
     return null;
   }
 }
 
 /**
- * NON BRANCHÉE (12/10/2026) : `HttpByteSource` lit d'un bloc et compte le morceau une fois arrivé.
- * Gardée pour le jour où le lecteur natif aura besoin du débit au fil de l'eau (qualité adaptée au
- * réseau, traitement progressif des octets) — à valider alors sur les vrais moteurs (WebKit iOS
- * surtout : annulation, erreurs en plein corps, mémoire) avant de la brancher. Voir DECISIONS §77.
+ * Pour la bascule fluide seulement, une fois le film ouvert : sans elle, et pendant une ouverture,
+ * `HttpByteSource` lit d'un bloc et compte le morceau une fois arrivé.
  *
  * Lit un corps de réponse en comptant ce qui arrive — les mêmes octets qu'`arrayBuffer()`, dans le
  * même ordre. Un corps sans lecteur de flux (navigateur ancien, double de test) est lu d'un bloc :
  * on perd la mesure, pas la lecture.
  */
-export async function readCounted(res: Response, metered: MeteredRequest): Promise<Uint8Array> {
+export async function readCounted(res: Response, metered: Pick<MeteredRequest, "received">): Promise<Uint8Array> {
   const body = res.body;
   if (!body || typeof body.getReader !== "function") {
     const whole = new Uint8Array(await res.arrayBuffer());
@@ -445,7 +466,7 @@ export function readLink(measure: LinkMeasure | null | undefined, needBps: numbe
   try {
     const need = typeof needBps === "number" && needBps > 0 && Number.isFinite(needBps) ? needBps : null;
     if (!measure || !(measure.receivingMs > 0)) return { recvBps: null, needBps: need, verdict: "unknown", frozen: false };
-    const recvBps = (measure.bytes * 8) / (measure.receivingMs / 1000);
+    const recvBps = linkBps(measure);
     const enough = measure.receivingMs >= MIN_MEASURED_MS && measure.bytes >= MIN_RECEIVED_BYTES;
     const verdict = need === null || !enough ? "unknown" : slowLinkVerdict(measure, need) ? "slow" : "ok";
     return { recvBps: Number.isFinite(recvBps) ? recvBps : null, needBps: need, verdict, frozen: false };

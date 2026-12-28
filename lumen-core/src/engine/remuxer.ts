@@ -17,10 +17,11 @@ import { subtitleText, TEXT_SUBTITLE_CODECS, type SubtitleCue } from "./subtitle
 import { av1CodecString, joinBytes, strayUnits, avcCodecString, hevcCodecString, isRandomAccessPoint, isRaslPicture, nalLengthSize, dolbyVisionCodecString, withCappedLightLevels } from "./codecConfig";
 import type { MatroskaFile, MatroskaTrack, MediaSample, TrackColour } from "./matroska";
 import { clusterOffsetForTime, cueTimeAfter, cueTimeAtOrBefore } from "./matroska";
-import { isNetworkFailure, isReadAbandoned, type NetworkWindow } from "./byteSource";
-import { audioLeadGapSeconds, rememberLeadGap, rememberedLeadGap, type AudioLeadGap } from "./audioLeadGap";
+import { isFileReplaced, isNetworkFailure, isReadAbandoned, type NetworkWindow } from "./byteSource";
+import { audioLeadGapSeconds, rememberLeadGap, rememberedLeadGap, rememberShortTrack, rememberedShortTrack, type AudioLeadGap } from "./audioLeadGap";
+import { SilenceWatch } from "./audioDemux";
 import { initSegment, mediaSegment, type MuxSample, type MuxTrackInfo } from "./mp4Muxer";
-import { audioSampleEntryFor, isOpusHead, videoSampleEntry } from "./mp4SampleEntries";
+import { audioSampleEntryFor, isOpusHead, pixelAspectOf, videoSampleEntry } from "./mp4SampleEntries";
 // `opusCopyConsidered` (DECISIONS.md §66) et `geckoEngine` : écrits ici jusqu'au 22/10/2026.
 import { geckoEngine, opusCopyConsidered } from "./browserEngine";
 import {
@@ -107,6 +108,12 @@ const FALLBACK_FRAME_US = 41_667;
  * more deeply than the opening one.
  */
 const DELAY_MARGIN_FRAMES = 3;
+
+/**
+ * Le décalage quand une version allégée joue avant que le fichier ait rendu une image : cinq images de réordonnancement, plus la
+ * marge. Il ne se mesure plus ensuite — les deux sources partagent une horloge, et la bouger ferait un trou au retour à l'original.
+ */
+const UNMEASURED_DELAY_US = (5 + DELAY_MARGIN_FRAMES) * FALLBACK_FRAME_US;
 
 /** An audio frame's duration when the file gives nothing to measure it from: 1536 samples at 48 kHz. */
 const FALLBACK_AUDIO_FRAME_US = 32_000;
@@ -444,6 +451,19 @@ export function unifiedAudioChannels(file: MatroskaFile, options?: AudioDelivery
 }
 
 /**
+ * Les canaux à demander au transcodeur pour cette piste, ou rien quand le fichier n'a rien à unifier.
+ *
+ * Jamais moins que les siens (24/12/2026) : `unifiedAudioChannels` ne compte que les pistes qui se
+ * ré-encodent d'office, et une piste copiée ré-encodée pour une autre raison — « Améliorer les
+ * dialogues », un son en retard — n'y est pas. Un E-AC-3 5.1 à côté de deux commentaires DTS en 2.0 et
+ * en 1.0 sortait en stéréo.
+ */
+function transcodedChannels(file: MatroskaFile, track: MatroskaTrack, options: AudioDeliveryOptions): number | undefined {
+  const unified = unifiedAudioChannels(file, options);
+  return unified === null ? undefined : Math.max(unified, track.audio?.channels ?? 1);
+}
+
+/**
  * Asked of the browser, not answered from a list.
  *
  * Which codecs a player takes inside a MediaSource is not a property of the codec: an iPhone
@@ -576,6 +596,8 @@ interface TrackStart {
   firstAudioUs: number | null;
   /** `null` quand le son est arrivé avant toute image — rangé devant l'image clé, le cas courant. */
   firstVideoUs: number | null;
+  /** Rien de la piste alors que l'image continue : elle est finie, ou trouée, à partir d'ici. */
+  silent?: true;
 }
 
 /** Combien de blocs la sonde lit au plus avant de conclure que la piste n'a rien à partir de là. */
@@ -595,13 +617,17 @@ const PROBE_SAMPLES = 20_000;
 async function probeTrackStart(source: ByteSource, file: MatroskaFile, from: number, track: MatroskaTrack, videoTrackNumber: number | null): Promise<TrackStart> {
   const probe = createSampleReader(source, file, from);
   let firstVideoUs: number | null = null;
+  // Une piste finie avant l'image n'est plus cherchée jusqu'au bout du fichier (24/12/2026). Sauf
+  // depuis le début, où rien ne presse de conclure : c'est là que se trouve la trame de `describeAudio`.
+  const watch = from === (file.firstClusterOffset ?? file.segmentDataStart) ? null : new SilenceWatch(file, -Infinity, true);
   for (let i = 0; i < PROBE_SAMPLES; i++) {
     const sample = await probe.next();
     if (!sample) break;
     if (sample.trackNumber === track.number) return { frame: sample.data, firstAudioUs: sample.timestampUs, firstVideoUs };
     if (firstVideoUs === null && sample.trackNumber === videoTrackNumber) firstVideoUs = sample.timestampUs;
+    if (watch && watch.passed(sample.trackNumber, sample.timestampUs) !== null) break;
   }
-  return { frame: null, firstAudioUs: null, firstVideoUs };
+  return { frame: null, firstAudioUs: null, firstVideoUs, ...(watch && firstVideoUs !== null ? { silent: true as const } : {}) };
 }
 
 /**
@@ -821,6 +847,9 @@ export class Remuxer {
    * (§148) : le transcodeur qui remplace un encodeur en échec doit s'ouvrir de la même façon.
    */
   private decodesCopiedTrack = false;
+  /** Écoute la piste copiée : le transcodeur, lui, comble les silences de lui-même (24/12/2026). */
+  private soundWatch: SilenceWatch;
+  private soundMissing = false;
   private pendingSubtitles: MediaSample[] = [];
   private clampedSamples = 0;
   private sequence = 1;
@@ -864,6 +893,30 @@ export class Remuxer {
     }
   ) {
     this.nalLength = nalLengthSize(videoTrack.codecId, videoTrack.codecPrivate);
+    this.soundWatch = new SilenceWatch(file, -Infinity, true);
+  }
+
+  /**
+   * La piste copiée s'est tue, là où la lecture en est, alors que l'image continue : la tête s'arrêtera
+   * à la fin du son, une MediaSource ne jouant que ce que ses deux tampons couvrent.
+   */
+  get copiedSoundMissing(): boolean {
+    return this.soundMissing && this.audioTrack !== null && !this.transcoder;
+  }
+
+  /**
+   * Rouvrir comblerait-il ce silence ? Non pour une piste que notre chaîne ne ré-encode pas (MP3, Vorbis,
+   * AAC 7.1), ni quand un pipeline l'a déjà demandé et que celui-ci copie encore : le suivant copierait
+   * de même, et trois reconstructions identiques useraient le budget de l'hôte.
+   */
+  get missingSoundFillable(): boolean {
+    const track = this.audioTrack;
+    return track !== null && dialogueCanShape(track) && !rememberedShortTrack(this.file, track.number);
+  }
+
+  /** Le prochain pipeline de ce fichier ré-encodera la piste, silence compris — voir `rememberShortTrack`. */
+  rememberMissingSound(): void {
+    if (this.audioTrack) rememberShortTrack(this.file, this.audioTrack.number);
   }
 
   static async open(
@@ -897,7 +950,7 @@ export class Remuxer {
     // and the encoder — not the file — is then what describes it.
     let transcoder =
       audioTrack && delivery === "transcode"
-        ? await AudioTranscoder.open(source, audioTrack, startSeconds, unifiedAudioChannels(file, settings) ?? undefined, file, settings.dialogue)
+        ? await AudioTranscoder.open(source, audioTrack, startSeconds, transcodedChannels(file, audioTrack, settings), file, settings.dialogue)
         : null;
     if (transcoder) assertContainerTakes(transcoder);
     // Une piste déjà ré-encodée (le DTS partout, le Dolby sur Chrome) : le transcodeur comble le trou
@@ -931,25 +984,32 @@ export class Remuxer {
       // La mémoire, seulement si la piste a du son à partir d'ici : une VF plus courte que le film,
       // reprise dans son générique muet, n'a rien à décoder — l'amorçage lirait jusqu'à la fin.
       const gapS = seen ?? (firstPass.firstAudioUs !== null ? rememberedLeadGap(file, audioTrack.number) : undefined) ?? null;
-      if (gapS !== null) {
+      // La piste qui s'arrête avant l'image (24/12/2026) : vue muette ici même, ou à court de son sous la
+      // tête d'un pipeline précédent. Copiée, elle ne laisse rien à jouer après sa fin — la tête s'y
+      // figeait, et un saut plus loin attendait sans fin.
+      const short = firstPass.silent === true || rememberedShortTrack(file, audioTrack.number);
+      if (gapS !== null || short) {
         trace(
-          seen !== null
+          gapS === null
+            ? `son plus court que l'image : la piste ${audioTrack.number} (${audioTrack.codecId}) — ré-encodée pour finir en silence`
+            : seen !== null
             ? `son en retard : la piste ${audioTrack.number} (${audioTrack.codecId}) commence ${gapS.toFixed(2)} s après l'image — ré-encodée pour combler par du silence`
             : `son en retard : la piste ${audioTrack.number} commence tard dans ce fichier (vu plus tôt sur cette page) — ré-encodée pour pouvoir y revenir`
         );
         try {
-          transcoder = await AudioTranscoder.open(source, audioTrack, startSeconds, unifiedAudioChannels(file, settings) ?? undefined, file, settings.dialogue, true);
+          transcoder = await AudioTranscoder.open(source, audioTrack, startSeconds, transcodedChannels(file, audioTrack, settings), file, settings.dialogue, true);
           assertContainerTakes(transcoder);
           decodesCopiedTrack = true;
-          leadGap = { gapS, action: "silence" };
+          if (gapS !== null) leadGap = { gapS, action: "silence" };
         } catch (error) {
           // Le réseau ou un saut : remontés tels quels, comme partout ici. Tout autre échec — pas
           // d'encodeur, un codec que ce navigateur ne reprend pas — rend la copie d'avant : le trou
           // est enjambé comme il l'était, ce qui vaut mieux que de refuser le chemin pour lui.
-          if (isReadAbandoned(error) || isNetworkFailure(error)) throw error;
+          // Un fichier remplacé non plus ne dit rien de l'encodeur : la source est à rouvrir.
+          if (isReadAbandoned(error) || isNetworkFailure(error) || isFileReplaced(error)) throw error;
           transcoder = null;
-          leadGap = { gapS, action: "enjambé" };
-          trace(`son en retard : ré-encodage impossible (${error instanceof Error ? error.message : String(error)}) — copié tel quel, trou enjambé`);
+          if (gapS !== null) leadGap = { gapS, action: "enjambé" };
+          trace(`${gapS !== null ? "son en retard" : "son plus court que l'image"} : ré-encodage impossible (${error instanceof Error ? error.message : String(error)}) — copié tel quel, trou enjambé`);
         }
       }
     }
@@ -963,6 +1023,9 @@ export class Remuxer {
     // le comportement d'avant : c'est ce lecteur-ci qui atteint la zone le premier.
     const reader = createSampleReader(source, file, start, { unreadable: "throw" });
 
+    // Le rapport des pixels, dit aux deux endroits où un lecteur le cherche : `pasp`, et la largeur
+    // d'affichage de `tkhd`.
+    const pixelAspect = pixelAspectOf(videoTrack.video);
     const videoInfo: MuxTrackInfo = {
       id: 1,
       kind: "video",
@@ -973,9 +1036,10 @@ export class Remuxer {
         dimensions.width,
         dimensions.height,
         dolbyVision,
-        cappedColour(videoTrack.video?.colour, settings.lightCapNits)
+        cappedColour(videoTrack.video?.colour, settings.lightCapNits),
+        pixelAspect
       ),
-      width: dimensions.width,
+      width: pixelAspect ? Math.round((dimensions.width * pixelAspect[0]) / pixelAspect[1]) : dimensions.width,
       height: dimensions.height,
       language: videoTrack.language ?? "und",
     };
@@ -1130,6 +1194,7 @@ export class Remuxer {
     this.stopReached = false;
     const from = this.offsetFor(seconds);
     this.reader.seekTo(from);
+    this.listenAgain(from);
     // Asked for now rather than when the parser gets there. The index has just said where this
     // seek lands, and everything below — clearing the queues, resetting the timeline — takes a
     // few milliseconds during which the link would otherwise carry nothing. Measured on a dense
@@ -1160,6 +1225,12 @@ export class Remuxer {
     // Decode times restart at the seek point so the segments land where the player expects them,
     // rather than continuing a timeline that no longer matches the media.
     this.videoDecodeTime = Math.round(seconds * TIMESCALE);
+  }
+
+  /** Le lecteur repart de cet octet : ce qu'on savait du silence de la piste copiée n'y vaut plus. */
+  private listenAgain(from: number): void {
+    this.soundWatch = new SilenceWatch(this.file, -Infinity, from === (this.file.firstClusterOffset ?? this.file.segmentDataStart));
+    this.soundMissing = false;
   }
 
   /**
@@ -1194,6 +1265,16 @@ export class Remuxer {
     const from = this.offsetFor(seconds);
     this.source.abandon?.(from);
     this.source.warm?.(from);
+  }
+
+  /** Fixe le décalage s'il n'est pas encore mesuré — voir `UNMEASURED_DELAY_US`. */
+  settleDelay(): void {
+    this.presentationDelayUs ??= UNMEASURED_DELAY_US;
+  }
+
+  /** Rien de ce fichier ne sera lu avant un prochain `seekTo` : ses lectures en route sont coupées. */
+  abandonReads(): void {
+    this.source.abandon?.(this.source.size);
   }
 
   /** Le premier envoi d'une ouverture : la source rend l'avance qu'une reprise retenait (`focusOpening`). */
@@ -1285,9 +1366,11 @@ export class Remuxer {
       if (!sample) {
         this.done = true;
         this.groupClosed = true;
+        if (this.soundWatch.ended() !== null) this.soundMissing = true;
         break;
       }
       if (sample.trackNumber === this.videoTrack.number) {
+        if (this.soundWatch.passed(sample.trackNumber, sample.timestampUs) !== null) this.soundMissing = true;
         const stray = strayUnits(sample.data, this.videoTrack.codecId, this.nalLength);
         if (stray) {
           this.putBack(stray);
@@ -1348,6 +1431,8 @@ export class Remuxer {
         this.pendingVideo.push(sample);
       } else if (this.audioTrack && !this.transcoder && sample.trackNumber === this.audioTrack.number) {
         this.pendingAudio.push(sample);
+        this.soundWatch.heard(sample.timestampUs);
+        this.soundMissing = false;
       } else if (this.subtitleNumbers.has(sample.trackNumber)) {
         this.pendingSubtitles.push(sample);
       }
@@ -1497,7 +1582,7 @@ export class Remuxer {
     const previous = this.transcoder;
     let next: AudioTranscoder;
     try {
-      next = await AudioTranscoder.open(this.source, track, at, unifiedAudioChannels(this.file, this.settings) ?? undefined, this.file, this.settings.dialogue, this.decodesCopiedTrack);
+      next = await AudioTranscoder.open(this.source, track, at, transcodedChannels(this.file, track, this.settings), this.file, this.settings.dialogue, this.decodesCopiedTrack);
     } catch (error) {
       // Une lecture coupée par un saut n'est pas un échec de l'encodeur : elle ne compte pas dans
       // le budget de reconstructions — sans quoi quelques sauts pendant une panne d'encodeur
@@ -1539,6 +1624,7 @@ export class Remuxer {
     const start = this.file.firstClusterOffset ?? this.file.segmentDataStart;
     const from = clusterOffsetForTime(this.file, earlier, this.videoTrack.number) ?? start;
     this.reader.seekTo(from);
+    this.listenAgain(from);
     // Same reason as a seek, and this one lands somewhere colder still: twelve seconds earlier
     // in the film is a region nothing has read and nothing has fetched ahead into.
     this.source.warm?.(from);
@@ -1584,10 +1670,8 @@ export class Remuxer {
     // Measured once, on the opening group, then fixed for the whole stream. The audio timeline is
     // moved by the same amount at the same moment, which is the only thing keeping the picture on
     // the sound: shifting the video alone is the classic lip-sync error in a remux.
-    if (this.presentationDelayUs === null) {
-      this.frameDurationUs = durations[0] || FALLBACK_FRAME_US;
-      this.presentationDelayUs = ordered.presentationDelay + DELAY_MARGIN_FRAMES * this.frameDurationUs;
-    }
+    this.frameDurationUs ??= durations[0] || FALLBACK_FRAME_US;
+    this.presentationDelayUs ??= ordered.presentationDelay + DELAY_MARGIN_FRAMES * this.frameDurationUs;
     const delay = this.presentationDelayUs;
 
     // Only what the reading has settled, and only a fragment of it at a time.
@@ -1622,7 +1706,8 @@ export class Remuxer {
     this.videoDecodeTime =
       until >= this.pendingVideo.length ? ordered.endDecodeTime : ordered.samples[until].decode;
 
-    return this.fragmentise(samples);
+    // L'image qui suit ce lot, quand le groupe continue : c'est à elle que la dernière doit mener.
+    return this.fragmentise(samples, ordered.samples[until]?.decode);
   }
 
   /**
@@ -1638,8 +1723,14 @@ export class Remuxer {
    * group can be eight megabytes of pictures handed over in one call. Safari answers one of those
    * — nine seconds, 228 samples, 5.5 MB, at 1951 s of a real file — by closing the MediaSource
    * with "media failed to decode", the same bytes every time.
+   *
+   * @param nextDecode l'instant de décodage de l'image qui suit ce lot, dans le même groupe. Le dernier
+   *   fragment gardait la durée propre de sa dernière image, l'écart jusqu'à la suivante *montrée* :
+   *   à cadence variable, un écart de décodage de plus du double de cette durée, que la norme MSE prend
+   *   pour une coupure — tout était jeté jusqu'à l'image clé suivante, un trou de quelques secondes au
+   *   milieu d'un groupe (24/12/2026).
    */
-  private fragmentise(samples: MuxSample[]): Uint8Array[] {
+  private fragmentise(samples: MuxSample[], nextDecode?: number): Uint8Array[] {
     return planFragments(samples.length, (i) => samples[i].data.byteLength).map((indices) => {
       const from = indices[0];
       const to = indices[indices.length - 1] + 1;
@@ -1647,7 +1738,7 @@ export class Remuxer {
       // boundary that sample lives in the next fragment. Reading its own duration there instead
       // leaves the buffered range short of where the next fragment begins — invisible at a
       // constant frame rate, which is exactly how the same mistake hid for a day last time.
-      const next = to < samples.length ? samples[to].decodeTime : undefined;
+      const next = to < samples.length ? samples[to].decodeTime : nextDecode;
       const segment = mediaSegment(this.videoInfo, this.sequence, samples.slice(from, to), next);
       this.sequence += 1;
       return segment;

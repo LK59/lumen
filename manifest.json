@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/LK59/lumen/main/plugin/logo.png",
     "versions": [
       {
+        "version": "0.1.22.0",
+        "changelog": "New setting, off by default (beta): on a connection too slow for the file, Lumen moves to a lighter version made by the server without interrupting the film, and returns to the file when the connection recovers.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/LK59/lumen/main/releases/lumen_0.1.22.0.zip",
+        "checksum": "8e5526419de8d00aa510f9cb4960a207",
+        "timestamp": "2026-12-28T22:39:27Z"
+      },
+      {
         "version": "0.1.21.0",
         "changelog": "Older Matroska files whose frames had their first bytes removed now play with their sound, and a forged file can no longer make the page download or hold gigabytes, or freeze it with a subtitle.",
         "targetAbi": "10.10.0.0",

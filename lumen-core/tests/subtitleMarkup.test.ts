@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { simultaneousText, stripSubtitleMarkup, subtitlePlacement } from "@lumen/engine/subtitleMarkup";
+import { simultaneousText, stripSubtitleMarkup, subtitlePlacement, subtitleText } from "@lumen/engine/subtitleMarkup";
 
 /**
  * 22/09/2026 : un sous-titre forcé d'une série, piste SubRip, s'affichait « {\an8}Madeleine
@@ -66,3 +66,20 @@ describe("simultaneousText, textes identiques", () => {
   });
 });
 
+describe("subtitleText, dessins ASS (24/12/2026)", () => {
+  const ass = (text: string) => subtitleText(`12,0,Default,,0,0,0,,${text}`, "S_TEXT/ASS");
+  it("jette un dessin seul, qui s'affichait « m 0 0 l 100 0 … »", () => {
+    expect(ass("{\\an7\\p1}m 0 0 l 100 0 100 100 0 100{\\p0}")).toBe("");
+    expect(ass("{\\an7}{\\pos(10,20)\\p4}m 0 0 l 100 0\\N100 100")).toBe("");
+  });
+  it("garde les mots autour du dessin, et la position", () => {
+    expect(ass("{\\an8}Gare {\\p1}m 0 0 l 5 5{\\p0}du Nord")).toBe("{\\an8}Gare du Nord");
+  });
+  it("le dernier `\\p` d'un bloc l'emporte ; `\\pos` et `\\pbo` ne sont pas des dessins", () => {
+    expect(ass("{\\p1\\p0}Bonjour")).toBe("Bonjour");
+    expect(ass("{\\pos(1,2)\\pbo10}Bonjour, {\\i1}toi{\\i0}")).toBe("Bonjour, toi");
+  });
+  it("ne touche pas au SubRip", () => {
+    expect(subtitleText("{\\p1}m 0 0", "S_TEXT/UTF8")).toBe("m 0 0");
+  });
+});

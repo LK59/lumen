@@ -11,6 +11,7 @@
 import type { ByteSource } from "../byteSource";
 import { clusterOffsetForTime, type MatroskaFile, type MatroskaTrack } from "../matroska";
 import { createSampleReader, openMediaFile } from "../mediaFile";
+import { SilenceWatch, silentUntil } from "../audioDemux";
 import type { DecodedAudio } from "../softwareAudio";
 import { openTrueHdDecoder, type DecodedBatch } from "./truehdDecoder";
 
@@ -50,9 +51,10 @@ export function contiguousAudio(
   channels: number
 ): DecodedAudio[] {
   const out: DecodedAudio[] = [];
-  const rate = batch.sampleRate;
-  const source = batch.channels;
-  let offset = 0; // en images, dans batch.pcm
+  let offset = 0; // en flottants, dans batch.pcm : le pas peut changer d'un bloc à l'autre (`mixed`)
+  // La forme du morceau ouvert — celle du lot, sauf quand les canaux changent en route (24/12/2026).
+  let rate = batch.sampleRate;
+  let source = batch.channels;
   let group: { start: number; frames: number; first: number; next: number } | null = null;
 
   const close = () => {
@@ -63,7 +65,7 @@ export function contiguousAudio(
     // de la bibliothèque n'est dans ce cas ; c'est la forme que l'encodeur attend qui compte.
     const kept = Math.min(channels, source);
     for (let i = 0; i < group.frames; i++) {
-      const base = (group.start + i) * source;
+      const base = group.start + i * source;
       for (let c = 0; c < kept; c++) planes[c][i] = batch.pcm[base + c];
     }
     out.push({ planes, sampleRate: rate, timestampSeconds: group.first });
@@ -76,20 +78,25 @@ export function contiguousAudio(
       close();
       continue;
     }
+    if (batch.mixed && (batch.mixed.channels[i] !== source || batch.mixed.sampleRates[i] !== rate)) {
+      close();
+      source = batch.mixed.channels[i];
+      rate = batch.mixed.sampleRates[i];
+    }
     // Un bloc « laçé » donne à chacune de ses unités l'instant du bloc : la deuxième n'est pas un
     // retour en arrière, c'est la suite de la première.
     const laced: boolean = i > 0 && timestampsUs[i] === timestampsUs[i - 1] && group !== null;
     const start: number = laced ? group!.next : timestampsUs[i] / 1e6;
     const end = start + frames / rate;
     if (end <= fromSeconds) {
-      offset += frames;
+      offset += frames * source;
       continue;
     }
     if (group && Math.abs(start - group.next) > CONTIGUOUS_S) close();
     if (!group) group = { start: offset, frames: 0, first: start, next: start };
     group.frames += frames;
     group.next = end;
-    offset += frames;
+    offset += frames * source;
   }
   close();
   return out;
@@ -137,6 +144,10 @@ export async function openTrueHdTrack(source: ByteSource, trackNumber: number, p
     const reader = createSampleReader(source, file, start);
     let blocks: Uint8Array[] = [];
     let times: number[] = [];
+    // La piste plus courte que le film, ou trouée : dite muette au lieu d'être cherchée jusqu'au bout
+    // du fichier, l'image attendant derrière (24/12/2026) — la même règle que `audioPacketsFrom`.
+    const watch = new SilenceWatch(file, fromUs, start === (file.firstClusterOffset ?? file.segmentDataStart));
+    const muteUntil = (us: number) => silentUntil(us / 1e6, format.numberOfChannels, format.sampleRate);
 
     const decodeBatch = async (): Promise<DecodedAudio[] | null> => {
       // Revérifié ici, juste avant de toucher au décodeur : entre la dernière vérification et ce
@@ -155,7 +166,18 @@ export async function openTrueHdTrack(source: ByteSource, trackNumber: number, p
       if (closed || mine !== generation) return;
       const sample = await reader.next();
       if (!sample) break;
-      if (sample.trackNumber !== track.number) continue;
+      if (sample.trackNumber !== track.number) {
+        const until = watch.passed(sample.trackNumber, sample.timestampUs);
+        if (until === null) continue;
+        if (blocks.length > 0) {
+          const rest = await decodeBatch();
+          if (!rest || closed || mine !== generation) return;
+          for (const piece of rest) yield piece;
+        }
+        yield muteUntil(until);
+        continue;
+      }
+      watch.heard(sample.timestampUs);
       // L'index pointe sur les images clés de la vidéo, parfois vingt-cinq secondes avant : tout
       // décoder depuis là, c'était jusqu'à vingt-cinq secondes de TrueHD jetées à chaque saut. Une
       // seconde d'avance suffit à trouver une synchronisation majeure (1/8 s au plus).
@@ -172,6 +194,8 @@ export async function openTrueHdTrack(source: ByteSource, trackNumber: number, p
     if (blocks.length > 0 && !closed && mine === generation) {
       for (const piece of (await decodeBatch()) ?? []) yield piece;
     }
+    const until = watch.ended();
+    if (until !== null && !closed && mine === generation) yield muteUntil(until);
   }
 
   return {

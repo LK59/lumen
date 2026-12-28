@@ -22,6 +22,18 @@ export { NetworkUnavailable, SessionEnded } from "./engine/byteSource";
 // à la première image, il dit que la copie a tenu. Sans ces deux appels, ce refus n'était qu'une panne.
 export { takePceCopyRefusal, notePceCopyWorked } from "./engine/aacPceProbe";
 
+// --- changer de source quand le lien faiblit ---------------------------------------------------
+// Une lecture ouverte avec `fluid: true` peut passer, sans changer de lecteur, à une version allégée que
+// l'hôte demande au serveur (`FluidHost.negotiate`), puis revenir au fichier. L'hôte crée un `FluidSwitch`
+// par `RemuxPlayback`, le démarre, et le ferme avec lui. Une version qui ne conviendra jamais à ce lecteur se
+// refuse par `LightUnfit` : elle n'est alors demandée qu'une fois. `SoundTooHeavy`, quand seul le son d'origine ne tient
+// pas : la même version est redemandée aussitôt avec un son AAC.
+export { FluidSwitch, LightUnfit, SoundTooHeavy, type FluidHost, type FluidLive, type FluidState, type Negotiated } from "./engine/fluidSwitch";
+export { lighterAudioBps, lighterMaxWidth, type LighterStep, type FluidLog } from "./engine/lighter";
+// Safari ne supporte pas qu'un tampon change de codec de son : l'hôte doit le savoir pour ne pas demander une version perdue d'avance.
+export { isWebKit } from "./support/webkitEngine";
+export { diagBegin, diagEnd, diagLinkMeasure } from "./engine/playbackDiagnosis";
+
 // --- sous-titres dans un fichier à part ----------------------------------------------------------
 export { ExternalSubtitleTrack, type ExternalSubtitleSource } from "./engine/externalSubtitles";
 

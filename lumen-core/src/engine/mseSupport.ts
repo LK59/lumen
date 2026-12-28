@@ -21,6 +21,17 @@ export function sourceConstructor(): MediaSourceCtor | null {
   return window.ManagedMediaSource ?? (typeof MediaSource !== "undefined" ? MediaSource : null);
 }
 
+/**
+ * Les tampons de ce navigateur changent-ils de codec en cours de route ? Sans `changeType`, passer à une version allégée fige l'image
+ * puis perd la source (WebKit sous Linux, 28/12/2026). Le tampon demandé est celui qui servira : sur iPhone, `SourceBuffer` répond
+ * non et `ManagedSourceBuffer` oui (labo du 27/12/2026). Ni l'un ni l'autre exposé : on ne sait pas, donc on n'interdit rien.
+ */
+export function buffersChangeType(): boolean {
+  const globals = globalThis as { ManagedSourceBuffer?: { prototype: object }; SourceBuffer?: { prototype: object } };
+  const known = [globals.ManagedSourceBuffer, globals.SourceBuffer].filter((buffer) => buffer !== undefined);
+  return known.length === 0 || known.some((buffer) => "changeType" in buffer.prototype);
+}
+
 /** Whether the player will take this codec inside a MediaSource, which is not the same question
  * as whether it can decode the codec at all: Chrome plays AC-3 nowhere, Safari plays it in both. */
 export function containerAccepts(mimeType: string): boolean {
@@ -44,4 +55,9 @@ export function playabilityOf(plan: RemuxPlan): { ok: true } | { ok: false; reas
     return { ok: false, reason: `Audio non pris en charge par ce navigateur : ${plan.audioMimeType}` };
   }
   return { ok: true };
+}
+
+/** La famille d'un codec (`mp4a`, `ec-3`, `ac-3`, `flac`…) : ce qu'un tampon de WebKit ne peut pas changer en route. */
+export function codecFamily(mimeType: string | null | undefined): string {
+  return (/codecs="([a-z0-9-]+)/i.exec(mimeType ?? "")?.[1] ?? "").toLowerCase();
 }

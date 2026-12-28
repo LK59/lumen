@@ -54,6 +54,18 @@
                     <div id="LumenUsers" class="checkboxList paperList" style="padding: 0.5em 1em; margin-bottom: 1.5em;"></div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label class="emby-checkbox-label">
+                            <input id="LumenLighter" type="checkbox" is="emby-checkbox" />
+                            <span>Lighter version on slow connections (beta)</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">
+                            When a viewer's connection can no longer carry the file, Lumen asks the server for a
+                            lighter version, moves to it without interrupting the film, and returns to the file when
+                            the connection recovers. The server transcodes the video during that time; the user must
+                            be allowed to transcode.
+                        </div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
                             <input id="LumenJournal" type="checkbox" is="emby-checkbox" />
                             <span>Log playbacks</span>
                         </label>
@@ -284,6 +296,7 @@
                         $('#LumenPlayback').checked = config.Playback !== false;
                         $('#LumenAllUsers').checked = config.AllUsers !== false;
                         $('#LumenJournal').checked = config.Journal === true;
+                        $('#LumenLighter').checked = config.Lighter === true;
                         var list = $('#LumenUsers');
                         list.textContent = '';
                         results[1].forEach(function (user) {
@@ -319,6 +332,7 @@
                         config.Playback = $('#LumenPlayback').checked;
                         config.AllUsers = $('#LumenAllUsers').checked;
                         config.Journal = $('#LumenJournal').checked;
+                        config.Lighter = $('#LumenLighter').checked;
                         config.UserIds = Array.prototype.filter.call(page.querySelectorAll('#LumenUsers input'), function (input) {
                             return input.checked;
                         }).map(function (input) { return input.dataset.userId; });

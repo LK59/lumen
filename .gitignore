@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# Le paquet npm préparé par lumen-core/pack.mjs.
+lumen-core/npm/
 bin/
 obj/
 *.log

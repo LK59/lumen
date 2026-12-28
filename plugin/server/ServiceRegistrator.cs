@@ -31,6 +31,7 @@ internal sealed class WebClientStartupFilter : IStartupFilter
         return app =>
         {
             app.UseMiddleware<WebClientMiddleware>();
+            app.UseMiddleware<PlaylistMiddleware>();
             next(app);
         };
     }

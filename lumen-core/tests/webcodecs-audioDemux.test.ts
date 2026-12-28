@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { MemoryByteSource, type ByteSource } from "@lumen/engine/byteSource";
 import { parseMatroska } from "@lumen/engine/matroska";
-import { audioPacketsFrom, decodedFrom, newAudioDemuxStats, GIVE_UP_S, type DemuxedAudioPacket, type RawFrame } from "@lumen/engine/audioDemux";
+import { audioPacketsFrom, decodedFrom, lacedTimeline, newAudioDemuxStats, GIVE_UP_S, SILENCE_MARGIN_S, SilenceWatch, type DemuxedAudioPacket, type RawFrame } from "@lumen/engine/audioDemux";
 
 // Un petit écrivain Matroska (le même principe que webcodecs-matroska.test.ts) : de vrais octets,
 // pour que nos paquets soient lus comme ceux d'un fichier.
@@ -140,31 +140,87 @@ describe("audioPacketsFrom — nos paquets, aux instants de mediabunny", () => {
     expect([...packets[1].data]).toEqual([0, 2]);
   });
 
-  it("une piste finie avant le film : le dernier paquet, puis on s'arrête sans lire jusqu'à la fin", async () => {
+  it("une piste finie avant le film : dite muette au lieu d'être cherchée jusqu'à la fin du fichier (24/12/2026)", async () => {
     const seconds = 200;
     const bytes = buildFile(seconds, 10);
     const source = counted(bytes);
     const file = await parseMatroska(source);
     source.readBytes = 0;
     const stats = newAudioDemuxStats();
-    const packets = await collect(audioPacketsFrom(source, file, AUDIO, 100, stats));
-    expect(packets.map((p) => p.timestamp)).toEqual([9.75]);
-    // Pas d'index : on part du premier cluster ; l'abandon tombe à GIVE_UP_S après le dernier paquet
-    // (le lecteur lit un peu devant : dix secondes de marge), loin des 200 s du fichier.
+    const packets = audioPacketsFrom(source, file, AUDIO, 100, stats);
+    // Le paquet de 9,75 s, fini depuis longtemps à 100 s, ne part pas : l'encodeur l'aurait posé là-bas.
+    const first = (await packets.next()).value!;
+    expect(first.silent).toBe(true);
+    expect(first.timestamp).toBeGreaterThan(100);
     expect(stats.gaveUp).toBe(1);
+    // Au fil de la demande : ce silence-là n'a lu que la marge devant l'instant voulu.
     const perSecond = bytes.length / seconds;
-    expect(source.readBytes).toBeLessThan(perSecond * (10 + GIVE_UP_S + 10));
+    expect(source.readBytes).toBeLessThan(perSecond * (100 + SILENCE_MARGIN_S + 20));
+    const rest = await collect(packets);
+    expect(rest.every((p) => p.silent)).toBe(true);
+    // Jusqu'à la dernière image.
+    expect(rest.at(-1)!.timestamp).toBe(seconds - 1);
   });
 
-  it("un trou au milieu de la piste se traverse : rien n'est abandonné une fois parti", async () => {
+  it("depuis le début, le son en retard se fait attendre GIVE_UP_S avant d'être dit muet (§148)", async () => {
+    for (const [startS, muted] of [[30, false], [GIVE_UP_S + 20, true]] as const) {
+      const source = new MemoryByteSource(buildFile(200, 200, [0, startS]));
+      const file = await parseMatroska(source);
+      const packets = await collect(audioPacketsFrom(source, file, AUDIO, 0));
+      expect(packets[0].silent === true).toBe(muted);
+      expect(packets.find((p) => !p.silent)!.timestamp).toBe(startS);
+    }
+  });
+
+  it("un trou au milieu de la piste se dit en chemin, et le son d'après revient (24/12/2026)", async () => {
     // Relecture du 19/11/2026 : couper après GIVE_UP_S de silence aurait laissé la suite du film sans son.
     const source = new MemoryByteSource(buildFile(200, 200, [20, 20 + GIVE_UP_S + 30]));
     const file = await parseMatroska(source);
     const stats = newAudioDemuxStats();
     const packets = await collect(audioPacketsFrom(source, file, AUDIO, 10, stats));
-    expect(stats.gaveUp).toBe(0);
-    expect(packets.some((p) => p.timestamp > 20 + GIVE_UP_S + 30)).toBe(true);
+    const end = 20 + GIVE_UP_S + 30;
+    const silent = packets.filter((p) => p.silent);
+    // Le premier part dès la marge passée ; tous restent dans le trou, dans l'ordre.
+    expect(silent[0].timestamp).toBeLessThan(20 + 2 * SILENCE_MARGIN_S);
+    expect(silent.every((p, i) => p.timestamp <= end && (i === 0 || p.timestamp > silent[i - 1].timestamp))).toBe(true);
+    expect(packets.filter((p) => !p.silent && p.timestamp >= end)).toHaveLength((200 - end) * 4);
+    expect(stats.gaveUp).toBe(1);
     expect(packets.at(-1)!.timestamp).toBe(199.75);
+  });
+
+  it("un trou plus court que la marge, ou un son rangé loin derrière l'image, ne fait rien dire", async () => {
+    const source = new MemoryByteSource(buildFile(60, 60, [20, 24]));
+    const file = await parseMatroska(source);
+    expect((await collect(audioPacketsFrom(source, file, AUDIO, 10))).some((p) => p.silent)).toBe(false);
+    // Mal entrelacé : dix secondes d'écart d'un bout à l'autre, et pas une seconde sans un paquet.
+    const watch = new SilenceWatch(file, 0, false);
+    for (let s = 0; s < 60; s++) {
+      expect(watch.passed(VIDEO, (s + 10) * 1e6)).toBeNull();
+      watch.heard(s * 1e6);
+    }
+  });
+
+  it("une image fixe de dix secondes, le son continu dessous : rien de muet (24/12/2026)", async () => {
+    const file = await parseMatroska(new MemoryByteSource(buildFile(1)));
+    const watch = new SilenceWatch(file, 0, true);
+    for (const picture of [0, 10, 20, 27]) {
+      expect(watch.passed(VIDEO, picture * 1e6)).toBeNull();
+      for (let s = picture; s < Math.min(picture + 10, 27); s += 0.25) watch.heard(s * 1e6);
+    }
+    // Le vrai silence qui suit se dit toujours : le dernier son est à 26,75 s.
+    expect(watch.passed(VIDEO, 40e6)).toBe(35e6);
+  });
+
+  it("les trames d'un bloc laçé suivi d'un trou gardent leur durée au lieu de s'y éparpiller", async () => {
+    const source = new MemoryByteSource(buildFile(10, 10, [0.25, 3]));
+    const file = await parseMatroska(source);
+    // Sans rien avant lui, rien ne dit la durée d'une trame : l'écart, comme avant.
+    expect((await collect(audioPacketsFrom(source, file, AUDIO, 0)))[1].timestamp).toBe(1.5);
+    const laced = lacedTimeline(file.tracks.find((t) => t.number === AUDIO)!);
+    const out = [];
+    for (const us of [0, 64_000, 3_000_000, 3_064_000]) out.push(...laced.push(us, null, new Uint8Array(1)), ...laced.push(us, null, new Uint8Array(1)));
+    out.push(...laced.end());
+    expect(out.map((p) => Math.round(p.timestamp * 1000))).toEqual([0, 32, 64, 96, 3000, 3032, 3064, 3096]);
   });
 
   it("une lecture abandonnée cesse de lire au tour suivant", async () => {
@@ -206,6 +262,17 @@ describe("decodedFrom — horloge et tri du décodé, comme AudioSampleSink", ()
     const out = [];
     for await (const f of decodedFrom(packetsAt([2.5, 2.75, 3]), fakeOpener(), 2.6, 48000)) out.push(f.timestampSeconds);
     expect(out).toEqual([2.5, 2.75, 3]);
+  });
+
+  it("un silence annoncé vide d'abord le décodeur, puis passe comme un bloc sans une image (24/12/2026)", async () => {
+    const packets = async function* () {
+      yield* packetsAt([1, 1.25]);
+      yield { data: new Uint8Array(0), timestamp: 6, duration: 0, silent: true as const };
+      yield* packetsAt([8]);
+    };
+    const out = [];
+    for await (const f of decodedFrom(packets(), fakeOpener(), 1.3, 48000, undefined, 6)) out.push([f.timestampSeconds, f.planes.length, f.planes[0].length]);
+    expect(out).toEqual([[1.25, 1, 12_000], [6, 1, 0], [8, 1, 12_000]]);
   });
 
   it("une horloge cumulée : un décodeur qui dérive de moins d'une trame ne la décale pas", async () => {

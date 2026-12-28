@@ -53,12 +53,21 @@ export function toPlayerTrack(source: ExternalSubtitleSource): PlayerTrack {
   };
 }
 
-const TIMING = /(\d+):(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*(\d+):(\d{2}):(\d{2})[.,](\d{1,3})/;
+// Les heures sont facultatives en WebVTT (`00:01.000`), et ffmpeg ne les écrit pas avant la première : exigées
+// jusqu'au 24/12/2026, elles faisaient perdre toute la première heure d'un tel fichier.
+const TIMING = /(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{1,3})/;
 
-function seconds(h: string, m: string, s: string, fraction: string): number {
+/**
+ * Une ligne « vide » qui porte des espaces, juste avant une nouvelle réplique : une vraie séparation. Des SRT
+ * écrits ainsi ne formaient qu'une seule réplique, numéros et temps des suivantes compris (24/12/2026). La même
+ * ligne au milieu d'un texte n'est pas suivie d'un temps, et reste du texte.
+ */
+const LOOSE_BREAK = /\n[ \t]+\n(?=(?:\d+[ \t]*\n)?(?:\d+:)?\d{2}:\d{2}[.,]\d{1,3}[ \t]*-->)/g;
+
+function seconds(h: string | undefined, m: string, s: string, fraction: string): number {
   // A cue may be written with one, two or three decimals; ".5" is half a second, not five
   // milliseconds, so the fraction is scaled by its own length rather than assumed to be three.
-  return Number(h) * 3600 + Number(m) * 60 + Number(s) + Number(fraction) / 10 ** fraction.length;
+  return Number(h ?? 0) * 3600 + Number(m) * 60 + Number(s) + Number(fraction) / 10 ** fraction.length;
 }
 
 /**
@@ -105,7 +114,7 @@ export function parseSubtitles(text: string): SubtitleCue[] {
   const cues: SubtitleCue[] = [];
   // Both formats separate cues by a blank line. \r is stripped first so a CRLF file does not
   // leave a stray carriage return at the end of every line of every subtitle.
-  for (const block of text.replace(/\r/g, "").split(/\n{2,}/)) {
+  for (const block of text.replace(/\r/g, "").replace(LOOSE_BREAK, "\n\n").split(/\n{2,}/)) {
     const lines = block.split("\n");
     const at = lines.findIndex((line) => TIMING.test(line));
     if (at === -1) continue; // the WEBVTT header, a NOTE, a STYLE block, or a numbering line alone

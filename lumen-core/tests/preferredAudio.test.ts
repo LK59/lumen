@@ -229,3 +229,31 @@ describe("openingAudio", () => {
     expect(openingAudio(f(), veut("fra"), 42)?.number).toBe(1);
   });
 });
+
+/**
+ * Chasse aux défauts du 24/12/2026 : sans langue au compte (ou « piste par défaut »), l'ouverture ne
+ * regardait que les canaux et la copie, et un film mono s'ouvrait sur le commentaire du réalisateur.
+ */
+describe("sans préférence de langue, le film plutôt que son commentaire", () => {
+  const nommee = (track: MatroskaTrack, name: string): MatroskaTrack => ({ ...track, name });
+
+  it("n'ouvre pas sur un commentaire ou une audiodescription plus riche que le film", () => {
+    const film = piste(1, "A_AC3", "eng", 1, true);
+    for (const name of ["Audio Commentary", "English AD"]) {
+      const f = fichier([film, nommee(piste(2, "A_AC3", "eng", 2), name)]);
+      expect(preferredAudio(f, null)?.number, name).toBe(1);
+      expect(preferredAudio(f, veut("eng", true))?.number, name).toBe(1);
+      expect(preferredAudio(f, veut("deu"))?.number, name).toBe(1);
+    }
+  });
+
+  it("ne change pas de langue pour autant, et garde un commentaire seul de la sienne", () => {
+    const f = fichier([nommee(piste(1, "A_AC3", "eng", 2, true), "Commentary"), piste(2, "A_AC3", "fra", 6)]);
+    expect(preferredAudio(f, null)?.number).toBe(1);
+  });
+
+  it("suit le drapeau du fichier entre deux pistes que rien d'autre ne sépare, puis l'ordre", () => {
+    expect(preferredAudio(fichier([piste(1, "A_EAC3", "eng"), piste(2, "A_EAC3", "eng", 6, true)]), null)?.number).toBe(2);
+    expect(preferredAudio(fichier([piste(1, "A_EAC3", "eng"), piste(2, "A_EAC3", "eng")]), null)?.number).toBe(1);
+  });
+});

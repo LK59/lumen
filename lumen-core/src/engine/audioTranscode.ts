@@ -51,6 +51,11 @@ const ENCODER_LOOKAHEAD_SECONDS = 0.3;
 
 /** How long the encoder is given to describe itself before this is called a refusal. */
 const PRIMING_TIMEOUT_MS = 8000;
+/**
+ * Et avec l'attente du fichier, qui n'est pas celle de l'encodeur : le premier morceau d'un film prend dix-sept secondes à 0,5 Mb/s, et
+ * un film en DTS y était refusé au bout de huit (28/12/2026). Bornée quand même : un décodeur peut ne jamais rien rendre.
+ */
+const PRIMING_LIMIT_MS = 30_000;
 
 /**
  * The bitrates asked for, best first — per channel, because that is what hearing depends on.
@@ -237,6 +242,16 @@ interface Primed {
 }
 
 /**
+ * Un bloc sans une image — la piste se tait ici (`silentUntil`, audioDemux.ts) — vaut huit trames AAC de
+ * silence pour l'amorçage (24/12/2026) : ouvert dans la fin muette d'une piste, l'encodeur n'aurait
+ * rien reçu et n'aurait jamais décrit son flux. Tout autre bloc est rendu tel quel.
+ */
+function primingBlock(decoded: DecodedAudio): DecodedAudio {
+  if ((decoded.planes[0]?.length ?? 0) > 0) return decoded;
+  return { ...decoded, planes: decoded.planes.map(() => new Float32Array(8 * 1024)) };
+}
+
+/**
  * Configure un encodeur et lui fait encoder assez de son pour qu'il se décrive — ou dit pourquoi
  * il ne l'a pas fait. L'encodeur d'une tentative ratée est fermé ici.
  */
@@ -296,6 +311,9 @@ async function primeEncoder(
   // change, and reading the opening back two hours in is network traffic spent on nothing.
   const primer = decoder.samples(Math.max(0, fromSeconds));
   let firstSeconds: number | null = null;
+  /** Ce que l'amorçage a passé à attendre des blocs : depuis quand pour celui en cours, et le total des précédents. */
+  let readingFrom: number | null = null;
+  let readMs = 0;
   const prime = async () => {
     // Fed, then waited on — never flushed. A flush asks a frame-based encoder to produce a
     // frame from whatever it happens to hold, and doing that after a single 512-sample block,
@@ -303,15 +321,19 @@ async function primeEncoder(
     // fill several frames come first, and the description arrives with the first of them.
     while (!description && !encoderError) {
       for (let i = 0; i < 8; i++) {
+        const askedAt = (readingFrom = Date.now());
         const next = await primer.next();
+        readingFrom = null;
+        readMs += Date.now() - askedAt;
         if (next.done) return;
-        firstSeconds ??= next.value.timestampSeconds;
+        const block = primingBlock(next.value);
+        if (block === next.value) firstSeconds ??= block.timestampSeconds;
         // L'erreur de l'encodeur arrive pendant l'attente du décodeur, et l'a fermé : l'`encode` suivant
         // levait « closed codec », que le `catch` plus bas prenait pour une panne du décodeur — la
         // tentative entière échouait sans essayer le débit suivant, et sous un autre motif que le vrai
         // (chasse du 18/11/2026). Rendue ici, l'erreur passe par `encoderError` comme prévu.
         if (encoderError) return;
-        encode(encoder, next.value, outChannels, config.codec);
+        encode(encoder, block, outChannels, config.codec);
       }
       for (let i = 0; i < 200 && encoder.encodeQueueSize > 0; i++) {
         await new Promise((resolve) => setTimeout(resolve, 5));
@@ -330,10 +352,21 @@ async function primeEncoder(
     await Promise.race([
       prime(),
       new Promise<void>((resolve) => {
-        timer = setTimeout(() => {
+        const startedAt = Date.now();
+        const check = () => {
+          const now = Date.now();
+          const elapsed = now - startedAt;
+          const own = elapsed - readMs - (readingFrom === null ? 0 : now - readingFrom);
+          const left = Math.min(PRIMING_TIMEOUT_MS - own, PRIMING_LIMIT_MS - elapsed);
+          if (left > 0) {
+            // Jamais à la milliseconde : pendant une lecture, ce qui reste à l'encodeur ne bouge pas.
+            timer = setTimeout(check, Math.max(100, left));
+            return;
+          }
           timedOut = true;
           resolve();
-        }, PRIMING_TIMEOUT_MS);
+        };
+        timer = setTimeout(check, PRIMING_TIMEOUT_MS);
       }),
     ]);
   } catch (error) {
@@ -355,7 +388,9 @@ async function primeEncoder(
     close();
     return {
       error: timedOut
-        ? `L'encodeur audio n'a pas répondu en ${PRIMING_TIMEOUT_MS / 1000} s.`
+        ? readingFrom === null
+          ? `L'encodeur audio n'a pas répondu en ${PRIMING_TIMEOUT_MS / 1000} s.`
+          : `Le son n'est pas arrivé en ${PRIMING_LIMIT_MS / 1000} s.`
         : "L'encodeur audio n'a pas décrit le flux qu'il produit.",
       timedOut,
     };
@@ -465,8 +500,9 @@ export async function canEncodeAac(sampleRate: number, numberOfChannels: number)
  * leur donne, et un saut repart d'un encodeur neuf. Ce qu'on mesure ici, en microsecondes :
  *
  * - `source` : l'écart entre les instants que le fichier donne au son décodé et la quantité de
- *   son effectivement décodée depuis le début du flux. Il grandit si le fichier a des trous — et
- *   un encodeur qui compte ses échantillons sans voir ces trous prendrait alors de l'avance ;
+ *   son effectivement donnée à l'encodeur depuis le début du flux. Un trou du fichier ne s'y voit
+ *   plus depuis le 24/12/2026 : il est comblé avant (`withLeadSilence`). Ce qui reste est ce
+ *   qu'aucun silence ne rattrape, un son plus long que ses instants ;
  * - `encoder` : l'écart entre les instants que l'encodeur rend et la quantité de son qu'il a
  *   rendue. Nul si l'encodeur compte ; il suit `source` si l'encodeur recale sur ses entrées.
  *
@@ -484,6 +520,7 @@ export class AudioTranscoder {
   private timingWorst: AudioTimingStats = { sourceUs: 0, encoderUs: 0 };
   private pending: TranscodedFrame[] = [];
   private lastDecodedSeconds = 0;
+  private holeTraced = false;
   private exhausted = false;
   private failure: string | null = null;
   /** Le vidage de fin de piste est en cours, ou déjà fait (une fois par flux) — voir `flushTail`. */
@@ -800,7 +837,13 @@ export class AudioTranscoder {
     // l'image du segment (DECISIONS.md §148). Sans trou, le flux du décodeur passe tel quel.
     const from = Math.max(0, seconds);
     this.generator = withLeadSilence(this.decoder.samples(from), from, (gap) =>
-      trace(`transcodage audio : le son commence ${gap.toFixed(2)} s après l'image (${from.toFixed(1)} s) — comblé par du silence`)
+      trace(`transcodage audio : le son commence ${gap.toFixed(2)} s après l'image (${from.toFixed(1)} s) — comblé par du silence`),
+      // Le premier seulement : un fichier abîmé en a parfois un par minute.
+      (at, hole) => {
+        if (this.holeTraced) return;
+        this.holeTraced = true;
+        trace(`transcodage audio : trou de ${Math.round(hole * 1000)} ms dans la piste à ${at.toFixed(1)} s — comblé par du silence`);
+      }
     );
     // Un flux neuf, un encodeur neuf : les deux horloges repartent d'ici.
     this.timing = { firstInUs: null, inFrames: 0, firstOutUs: null, outFrames: 0 };

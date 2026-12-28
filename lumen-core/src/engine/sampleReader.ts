@@ -68,7 +68,14 @@ export class SampleReader {
   async next(): Promise<MediaSample | null> {
     while (this.queue.length === 0) {
       if (this.finished) return null;
-      await this.readOneCluster();
+      try {
+        await this.readOneCluster();
+      } catch (error) {
+        // La grappe sera relue en entier (`cursor` n'a pas bougé) : ce qu'elle avait déjà donné partait
+        // deux fois quand la lecture reprenait sur place après une coupure (24/12/2026).
+        this.queue = [];
+        throw error;
+      }
     }
     return this.queue.shift() ?? null;
   }

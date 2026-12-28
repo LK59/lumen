@@ -3,13 +3,13 @@
 // mseSource.ts tel quel ; `MseSource.recover` y délègue, et reste ce que tout le monde appelle.
 
 import { trace } from "./trace";
-import type { Remuxer } from "./remuxer";
+import type { SegmentReader } from "./segmentReader";
 import { MAX_RECOVERY_ATTEMPTS, MAX_UNPLAYED_ATTEMPTS, NEXT_KEYFRAME_MARGIN, RECOVERY_WINDOW_MS } from "./mseTuning";
 
 /** Ce que l'échelle demande à la source : sauter, et de quoi trouver l'image clé suivante. */
 export interface LadderHost {
   seek(playerSeconds: number, because: string): Promise<void>;
-  readonly remuxer: Remuxer;
+  readonly remuxer: SegmentReader;
   toFileClock(playerSeconds: number): number;
   readonly playerEnd: number;
   readonly delaySeconds: number;

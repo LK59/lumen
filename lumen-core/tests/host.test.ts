@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { HttpByteSource, forgetHandover, SessionEnded, NetworkUnavailable } from "@lumen/engine/byteSource";
 import { ExternalSubtitleTrack } from "@lumen/engine/externalSubtitles";
 import { configureHost, resetHost } from "@lumen/host";
+import { diagBegin, diagEnd, diagLinkMeasure } from "@lumen/engine/playbackDiagnosis";
 
 // Les coutures entre le moteur et son hôte (host.ts) : ce que Laterna écrivait dans le moteur — son
 // en-tête de session, son simulateur de lien — et ce dont elle n'avait pas besoin, un cookie
@@ -168,6 +169,29 @@ describe("le lien bridé", () => {
     await source.read(2 * CHUNK, 4);
     source.close();
     expect(transfer.mock.calls.some(([bytes]) => bytes === CHUNK)).toBe(true);
+  });
+
+  it("peut dire ce qui arrive à mesure : le débit se lit avant la fin du morceau, pour la version allégée seulement", async () => {
+    stubFetch();
+    let finish = () => {};
+    const transfer = vi.fn(async (bytes: number, _at: number, _signal?: AbortSignal | null, onBytes?: (bytes: number) => void) => {
+      onBytes?.(bytes / 2);
+      if (onBytes) await new Promise<void>((resolve) => (finish = resolve));
+    });
+    configureHost({ linkShaper: { gate: () => {}, transfer } });
+    diagBegin("film");
+    const source = (await HttpByteSource.open("/film.mkv", SIZE)).withoutReadahead();
+    await source.read(2 * CHUNK, 4);
+    expect(transfer.mock.calls.every((call) => call[3] === undefined)).toBe(true);
+    const before = diagLinkMeasure()!.bytes;
+    source.countArrivals = true;
+    const reading = source.read(3 * CHUNK, 4);
+    await settle();
+    expect(diagLinkMeasure()!.bytes - before).toBeCloseTo(CHUNK / 2, -3);
+    finish();
+    await reading;
+    source.close();
+    diagEnd("film");
   });
 });
 

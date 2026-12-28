@@ -160,6 +160,17 @@ export class ByteRate {
     if (this.samples.length > RATE_WINDOW) this.samples.shift();
   }
 
+  /** La source des octets a changé : ce qu'elle pesait ne dit rien de la suivante. */
+  reset(): void {
+    this.samples = [];
+  }
+
+  /** La moyenne de la fenêtre, sans pencher vers le pic : le poids de la scène, pas un budget. */
+  get mean(): number | null {
+    const seconds = this.samples.reduce((n, s) => n + s.seconds, 0);
+    return seconds > 0 ? this.samples.reduce((n, s) => n + s.bytes, 0) / seconds : null;
+  }
+
   /** Octets par seconde, ou null tant que rien n'a été mesuré. Le plus lourd de la fenêtre l'emporte à moitié. */
   get bytesPerSecond(): number | null {
     if (this.samples.length === 0) return null;

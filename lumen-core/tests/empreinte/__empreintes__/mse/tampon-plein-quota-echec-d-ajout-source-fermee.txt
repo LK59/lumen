@@ -227,7 +227,5 @@ buffer son append 100 130
 état {"lost":false,"seekPending":false,"position":40.08,"lead":21,"delay":0.2,"buffers":[[[31.08,61.08]],[[31.08,61.08]]]}
 step source fermée
 trace la MediaSource s'est fermée — (MediaSource closed, readyState 4, réseau undefined)
-onSubtitles 1
-buffer vidéo append 1003 31
-buffer son append 101 131
-état {"lost":true,"seekPending":false,"position":40.08,"lead":23,"delay":0.2,"buffers":[[[31.08,63.08]],[[31.08,63.08]]]}
+onError source perdue (MediaSource closed, readyState 4, réseau undefined) playback null
+état {"lost":true,"seekPending":false,"position":40.08,"lead":21,"delay":0.2,"buffers":[[[31.08,61.08]],[[31.08,61.08]]]}

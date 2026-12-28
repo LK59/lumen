@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { dfLa, dOps, extractAudioSpecificConfig, parseAacConfig, audioSampleEntryFor, dac3, dec3, videoSampleEntry, __testing } from "@lumen/engine/mp4SampleEntries";
+import { dfLa, dOps, extractAudioSpecificConfig, parseAacConfig, audioSampleEntryFor, dac3, dec3, pixelAspectOf, videoSampleEntry, __testing } from "@lumen/engine/mp4SampleEntries";
 
 const { BitWriter } = __testing;
 
@@ -148,6 +148,24 @@ describe("sample entries", () => {
 
     const hvcC = findBox(entry.subarray(8 + 78), "hvcC");
     expect(hvcC && Array.from(hvcC)).toEqual(Array.from(codecPrivate));
+  });
+
+  it("dit le rapport des pixels d'un film anamorphique, et n'écrit rien pour des pixels carrés (24/12/2026)", () => {
+    const entry = (video: { width: number; height: number; displayWidth?: number; displayHeight?: number; pixelAspect?: [number, number] }) =>
+      videoSampleEntry("V_MPEG4/ISO/AVC", new Uint8Array([1, 2, 3]), video.width, video.height, null, undefined, pixelAspectOf(video));
+    const pair = (bytes: Uint8Array) => {
+      const pasp = findBox(bytes.subarray(8 + 78), "pasp");
+      return pasp && [0, 4].map((at) => new DataView(pasp.buffer, pasp.byteOffset).getUint32(at));
+    };
+    const dvd = { width: 720, height: 576 };
+    expect(pair(entry({ ...dvd, displayWidth: 1024, displayHeight: 576 }))).toEqual([64, 45]);
+    // Un rapport seul (« 16:9 ») dit la même chose, et le MP4 rend sa paire telle quelle.
+    expect(pair(entry({ ...dvd, displayWidth: 16, displayHeight: 9 }))).toEqual([64, 45]);
+    expect(pair(entry({ ...dvd, displayWidth: 785, displayHeight: 576, pixelAspect: [12, 11] }))).toEqual([12, 11]);
+    const plain = videoSampleEntry("V_MPEG4/ISO/AVC", new Uint8Array([1, 2, 3]), 1920, 800);
+    for (const square of [{}, { displayWidth: 1920, displayHeight: 800 }, { displayWidth: 1920, displayHeight: 804 }, { displayWidth: 1, displayHeight: 800 }, { displayWidth: 0, displayHeight: 0 }]) {
+      expect(entry({ width: 1920, height: 800, ...square })).toEqual(plain);
+    }
   });
 
   it("wraps an AAC configuration in the descriptor hierarchy, with a length that survives a big payload", () => {

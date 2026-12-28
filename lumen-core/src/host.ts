@@ -13,11 +13,12 @@
 /**
  * Un lien bridé, pour mesurer le lecteur sur une connexion lente ou coupée sans toucher au réseau.
  * `gate` lève pour faire échouer la requête qui part (une coupure) ; `transfer` attend ce que le corps
- * reçu aurait mis à arriver, et lève si la coupure est survenue entre-temps.
+ * reçu aurait mis à arriver, et lève si la coupure est survenue entre-temps. `onBytes`, facultatif : ce qui est arrivé depuis
+ * le dernier appel, pendant l'attente ; sans lui, la bascule fluide ne juge ce lien qu'une fois chaque morceau fini.
  */
 export interface LinkShaper {
   gate(): void;
-  transfer(bytes: number, headersAt: number, signal?: AbortSignal | null): Promise<void>;
+  transfer(bytes: number, headersAt: number, signal?: AbortSignal | null, onBytes?: (bytes: number) => void): Promise<void>;
 }
 
 export interface LumenHost {

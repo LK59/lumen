@@ -106,7 +106,8 @@ On the viewer's device it stays light:
 If Lumen cannot play the file, the web client negotiates with the server as usual and its regular player takes
 over, transcoding included. If playback breaks midway, for instance when a phone closes the page's media source
 in the background, Lumen reopens the file at the same position; if that keeps failing, the regular player takes
-over there.
+over there. When the connection was the cause, Lumen can take the film back later: see
+[Lighter version on slow connections](#settings).
 
 In detail: [the remux pipeline](lumen-core/docs/ENGINE.md#the-remux-pipeline),
 [the audio chain](lumen-core/docs/ENGINE.md#audio), [seeks](lumen-core/docs/ENGINE.md#seek-lifecycle) and
@@ -163,6 +164,9 @@ Details:
 - **Subtitles** are the web client's own. As usual, the server extracts an embedded track when you select one.
   Text subtitles are aligned with the picture; ASS and image subtitles (PGS) are drawn by the web client's own
   renderers and can lead the picture by about 0.2 s.
+- **On a slow connection**, with the matching setting on, the picture changes while the film plays: H.264 in SDR,
+  720p or 1080p depending on the speed, so an HDR title loses its HDR for that time. Without the setting, a
+  connection slower than the file makes the film wait, as a direct play does.
 - **Quality settings** are respected. Lumen always reads the file at its original bitrate, so if you cap the
   bitrate below the file's, the regular player takes over.
 
@@ -173,7 +177,8 @@ source. The player interface, subtitles, track menus, resume position, playback 
 panel are the web client's own. Playback Info names the player that is actually playing and, when it is Lumen,
 shows what it does with the file.
 
-On the server, the plugin does no media processing. It serves the player's files, adds its script to the web
+On the server, the plugin itself does no media processing; the lighter version, when that setting is on, is an
+ordinary Jellyfin transcode, subject to the user's transcoding permission. It serves the player's files, adds its script to the web
 client page and one entry to its `config.json` as they are served, and keeps its settings. It modifies no file
 on disk, needs no other plugin, and works alongside plugins and themes that modify the same page. Disabling it
 gives you back the stock web client.
@@ -211,6 +216,14 @@ Dashboard > Lumen:
 - **Play with Lumen**: when off, the regular player plays while playbacks can still be logged. Turn it off to
   compare playback with and without Lumen.
 - **For all users**, or only the users you select.
+- **Lighter version on slow connections** (beta, off by default): when a viewer's connection can no longer carry
+  the file, Lumen asks the server for a lighter version, joins it to what is already loaded, and returns to the
+  file once the connection recovers, all in the same player. On a very slow
+  connection it goes down to 480p, 360p or 240p, with stereo sound; in Safari, changing the sound format can cut the
+  picture briefly. This is the one thing Lumen has the server
+  transcode, and only while the connection is too slow. If the connection fails Lumen altogether, the regular player
+  carries on at a bitrate the connection can hold, and Lumen takes the film back once the connection has proved, twice,
+  that it carries the file. That return freezes the picture for a few seconds. The viewer's quality setting is not changed.
 - **Log playbacks** (off by default): records each playback on your server, with the user, the title, what the
   viewer waited for (first frame, each seek, stalls) and, on Linux servers, the CPU time ffmpeg spent for that
   file. On files played both ways, the page shows how many times faster one player is than the other. The log
@@ -228,6 +241,19 @@ messages are in English; the reason the engine gives for declining a file is in 
 | [`lumen-core/README.md`](lumen-core/README.md) | Building the engine, its public API and the test page |
 | [`lumen-core/benches/README.md`](lumen-core/benches/README.md) | The byte-identity benches and the comparison against Jellyfin |
 | [`plugin/README.md`](plugin/README.md) | The plugin: its web bridge and its server side, and how they are built |
+
+## Use the engine in your own application
+
+`lumen-core` knows nothing about Jellyfin: a URL that honours `Range` in, a playing `<video>` out. It is prepared as an
+npm package, and its [five-minute guide](lumen-core/npm-readme.md) goes from an empty page to a playing film. What
+changes from one version to the next is in the [notes for integrators](lumen-core/docs/INTEGRATORS.md).
+
+### Built with Lumen
+
+- [Laterna for Jellyfin](https://github.com/LK59/laterna): a self-hosted cinema for the whole household, where the engine comes from
+- [Seedy](https://github.com/Arkmind/seedy): a Jellyfin client for the browser and Android; its web player uses Lumen
+
+Yours too? [Open an issue](https://github.com/LK59/lumen/issues) and it will be added.
 
 ## Source
 
@@ -251,8 +277,11 @@ tested by the maintainer, on real devices and a real library.
 
 ## Licenses
 
-Lumen is released under AGPL-3.0, like [Laterna](https://github.com/LK59/laterna), which it comes from.
+The Jellyfin plugin is released under AGPL-3.0, like [Laterna](https://github.com/LK59/laterna), which it comes from. The
+playback engine alone, everything in [`lumen-core/`](lumen-core), is released under [MPL-2.0](lumen-core/LICENSE): a
+player that includes it keeps its own licence, and shares the changes it makes to the engine's files.
 
 The plugin archive includes audio decoders built from FFmpeg 7.1.6 (LGPL) compiled to WebAssembly, and libFLAC
-(BSD) through `@wasm-audio-decoders/flac` (MIT). The scripts that build the FFmpeg decoders are in the Laterna
+(BSD) through `@wasm-audio-decoders/flac` (MIT), with `codec-parser` (LGPL). The full list is in
+[`lumen-core/THIRD-PARTY-NOTICES.md`](lumen-core/THIRD-PARTY-NOTICES.md). The scripts that build the FFmpeg decoders are in the Laterna
 repository, under `tools/truehd-wasm`, `tools/ac3dts-wasm` and `tools/aac-wasm` (at commit `dea9b35f` for this FFmpeg version).

@@ -1,0 +1,86 @@
+// Prépare `npm/` : le paquet npm du moteur, prêt pour `npm pack` ou `npm publish ./npm`. Ne publie rien.
+//
+//   node build.mjs && node pack.mjs
+//
+// Un dossier à part, avec son propre package.json : celui de ce dossier-ci reste `private`, si bien
+// qu'un `npm publish` lancé au mauvais endroit est refusé, et le paquet n'emporte que ce qui est listé ici.
+//
+// La version est celle du plugin, sans son quatrième nombre (0.1.22.0 → 0.1.22) : npm n'en connaît que
+// trois. Un plugin corrigé seul (0.1.22.1) ne donne donc pas de nouveau paquet, et le script le refuse.
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const OUT = "npm";
+const fail = (message) => {
+  console.error(message);
+  process.exit(1);
+};
+if (!existsSync("dist/lumen-core.js")) fail("dist/ est absent : lancer `node build.mjs` d'abord.");
+
+const plugin = readFileSync("../plugin/server/Lumen.csproj", "utf8").match(/<Version>(\d+\.\d+\.\d+)\.(\d+)<\/Version>/);
+if (!plugin) fail("Version introuvable dans plugin/server/Lumen.csproj.");
+if (plugin[2] !== "0") fail(`Version ${plugin[1]}.${plugin[2]} : une correction du plugin seul, pas de paquet npm.`);
+const version = plugin[1];
+
+rmSync(OUT, { recursive: true, force: true });
+mkdirSync(OUT);
+cpSync("dist", join(OUT, "dist"), { recursive: true });
+
+// Les types : ceux que tsc déduit des sources. Les chemins relatifs y reçoivent leur extension, sans
+// laquelle un projet en `moduleResolution: node16` ne les suit pas.
+execFileSync("node_modules/.bin/tsc", ["-p", "tsconfig.types.json"], { stdio: "inherit" });
+cpSync("src", join(OUT, "types"), { recursive: true, filter: (path) => statSync(path).isDirectory() || path.endsWith(".d.mts") });
+// Les types globaux des sources (`src/types/`, dont ManagedMediaSource) restent ici : ils redéclarent des
+// bouts du DOM et heurteraient ceux du projet qui nous installe. Un seul type émis s'en sert, interne au
+// moteur ; on l'y ramène à MediaSource, dont il a la forme.
+const support = join(OUT, "types/engine/mseSupport.d.ts");
+const loose = readFileSync(support, "utf8");
+if (!loose.includes(" | typeof ManagedMediaSource;")) fail("mseSupport.d.ts a changé de forme : revoir pack.mjs.");
+writeFileSync(support, loose.replace(" | typeof ManagedMediaSource;", ";"));
+const typings = readdirSync(join(OUT, "types"), { recursive: true }).filter((name) => /\.d\.m?ts$/.test(name));
+for (const name of typings) {
+  const path = join(OUT, "types", name);
+  const text = readFileSync(path, "utf8").replace(/((?:from|import)\s*\(?\s*")(\.{1,2}\/[^"]+)(")/g, (all, before, target, after) => (/\.(m?js|json)$/.test(target) ? all : `${before}${target}.js${after}`));
+  writeFileSync(path, text);
+  for (const match of text.matchAll(/(?:from|import)\s*\(?\s*"(\.{1,2}\/[^"]+)"/g)) {
+    const target = join(OUT, "types", name, "..", match[1]).replace(/\.mjs$/, ".d.mts").replace(/\.js$/, ".d.ts");
+    if (!existsSync(target)) fail(`${name} désigne ${match[1]}, absent du paquet.`);
+  }
+}
+
+cpSync("npm-readme.md", join(OUT, "README.md"));
+cpSync("THIRD-PARTY-NOTICES.md", join(OUT, "THIRD-PARTY-NOTICES.md"));
+cpSync("licenses", join(OUT, "licenses"), { recursive: true });
+cpSync("LICENSE", join(OUT, "LICENSE"));
+mkdirSync(join(OUT, "examples"));
+for (const name of ["player.ts", "slow-connection.ts"]) {
+  const source = readFileSync(join("examples", name), "utf8");
+  writeFileSync(join(OUT, "examples", name), source.replaceAll('"../src/index"', '"@lk59/lumen-core"').replaceAll('from "./player"', 'from "./player.js"'));
+}
+
+writeFileSync(
+  join(OUT, "package.json"),
+  JSON.stringify(
+    {
+      name: "@lk59/lumen-core",
+      version,
+      description: "Lumen playback engine: plays MKV and MP4 files as they are in the browser, remuxing to Media Source and decoding TrueHD, DTS and AC-3 in WebAssembly",
+      keywords: ["video", "player", "mkv", "matroska", "mse", "media-source", "remux", "hevc", "dolby-vision", "truehd", "dts", "ac3", "webassembly", "webcodecs", "jellyfin"],
+      license: "MPL-2.0",
+      homepage: "https://laterna.fr/en/lumen/",
+      repository: { type: "git", url: "git+https://github.com/LK59/lumen.git", directory: "lumen-core" },
+      bugs: "https://github.com/LK59/lumen/issues",
+      type: "module",
+      exports: { ".": { types: "./types/index.d.ts", default: "./dist/lumen-core.js" }, "./dist/*": "./dist/*", "./package.json": "./package.json" },
+      types: "./types/index.d.ts",
+      sideEffects: false,
+      files: ["dist", "types", "examples", "licenses", "THIRD-PARTY-NOTICES.md"],
+      // Un nom sous un compte part en privé par défaut, et la publication est refusée.
+      publishConfig: { access: "public" },
+    },
+    null,
+    2
+  ) + "\n"
+);
+console.log(`npm/ prêt : @lk59/lumen-core ${version}, ${typings.length} fichiers de types. Rien n'est publié.`);

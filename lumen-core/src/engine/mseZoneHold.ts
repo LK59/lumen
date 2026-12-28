@@ -4,7 +4,7 @@
 // pour elle ce qu'un saut en fait (`performSeek`).
 
 import { trace } from "./trace";
-import type { Remuxer } from "./remuxer";
+import type { SegmentReader } from "./segmentReader";
 import type { UnreadableZone } from "./unreadableZone";
 import type { MseCallbacks, UnreadableZoneEvent, UnreadableZoneNotice } from "./mseTypes";
 import { ZONE_MARGIN_SECONDS } from "./mseTuning";
@@ -17,7 +17,7 @@ export interface ZoneHost {
   readonly lead: number;
   bufferedEnd(): number;
   readonly video: HTMLVideoElement;
-  readonly remuxer: Remuxer;
+  readonly remuxer: SegmentReader;
   readonly callbacks: MseCallbacks;
   elementState(): string;
 }

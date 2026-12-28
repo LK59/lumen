@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { MseSource, playabilityOf } from "@lumen/engine/mseSource";
+import { buffersChangeType } from "@lumen/engine/mseSupport";
 import type { Remuxer, RemuxPlan, RemuxSegment } from "@lumen/engine/remuxer";
 import { traceReset, traceText } from "@lumen/engine/trace";
 import { mediaSegment, type MuxTrackInfo } from "@lumen/engine/mp4Muxer";
+import { ReadAbandoned } from "@lumen/engine/byteSource";
 import { UnreadableZone } from "@lumen/engine/unreadableZone";
 
 // MediaSource does not exist in jsdom, and the parts of it that matter here — when a buffer
@@ -214,6 +216,8 @@ class FakeSource extends EventTarget {
   streaming = true;
   endedTimes = 0;
   buffers: FakeBuffer[] = [];
+  /** Ce que la source tient encore : vidé par `reclaim`, comme WebKit retire les tampons. */
+  sourceBuffers: FakeBuffer[] = [];
 
   constructor() {
     super();
@@ -227,6 +231,7 @@ class FakeSource extends EventTarget {
   addSourceBuffer(type: string) {
     const buffer = new FakeBuffer(type);
     this.buffers.push(buffer);
+    this.sourceBuffers.push(buffer);
     return buffer as unknown as SourceBuffer;
   }
   removeSourceBuffer(buffer: SourceBuffer) {
@@ -269,6 +274,8 @@ let mediaStartsAtDefault: number | null = null;
 /** The intersection of every buffer's ranges, which is what a media element reports. */
 function intersectionOfBuffers(): TimeRanges {
   const buffers = FakeSource.instances[0]?.buffers ?? [];
+  // Un élément n'a plus aucune plage une fois ses tampons retirés ; seul le tampon lui-même lève.
+  if (buffers.length > 0 && FakeSource.instances[0].sourceBuffers.length === 0) return { length: 0 } as unknown as TimeRanges;
   const lists = buffers.map((b) => b.buffered);
   // A track with nothing in it empties the intersection rather than being left out of it: an
   // element plays nowhere if any of its tracks has no media there.
@@ -401,6 +408,26 @@ async function until(condition: () => boolean, what: string, timeoutMs = 3000): 
   }
   throw new Error(`Toujours faux après ${timeoutMs} ms : ${what}`);
 }
+
+// Sans `changeType`, la version allégée figeait l'image puis perdait la source (WebKit sous Linux, 28/12/2026).
+describe("buffersChangeType", () => {
+  const able = { prototype: { changeType() {} } };
+  const unable = { prototype: {} };
+  it("croit le tampon qui servira : sur iPhone, SourceBuffer répond non et ManagedSourceBuffer oui", () => {
+    vi.stubGlobal("SourceBuffer", unable);
+    expect(buffersChangeType()).toBe(false);
+    vi.stubGlobal("ManagedSourceBuffer", able);
+    expect(buffersChangeType()).toBe(true);
+    vi.stubGlobal("SourceBuffer", able);
+    vi.stubGlobal("ManagedSourceBuffer", undefined);
+    expect(buffersChangeType()).toBe(true);
+  });
+  it("n'interdit rien quand le navigateur n'expose aucun des deux", () => {
+    vi.stubGlobal("SourceBuffer", undefined);
+    vi.stubGlobal("ManagedSourceBuffer", undefined);
+    expect(buffersChangeType()).toBe(true);
+  });
+});
 
 describe("playabilityOf", () => {
   it("accepts a plan whose codecs the browser declares", () => {
@@ -3772,6 +3799,23 @@ describe("une coupure en pleine lecture, bornée (§97)", () => {
     expect(traceText()).not.toMatch(/aucun octet reçu/);
     mse.destroy();
   });
+
+  it.each([true, false])("un pipeline rouvert qui n'a jamais joué rend la main 48 s après sa naissance, avec la bascule fluide seulement (%s)", async (boundOpening) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const video = fakeVideo();
+    const onError = vi.fn();
+    const born = Date.now();
+    const remuxer = Object.assign(fakeRemuxer(500), {
+      networkSilentMs: () => Date.now() - born + 30_000,
+      nextSegment: () => new Promise<never>(() => {}),
+    });
+    const mse = await MseSource.attach(video, remuxer, PLAN, { onError, boundOpening });
+    await vi.advanceTimersByTimeAsync(46_000);
+    expect(onError).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(onError.mock.calls.map((call) => call[1])).toEqual(boundOpening ? ["network"] : []);
+    mse.destroy();
+  });
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -3876,6 +3920,499 @@ describe("le retrait sur refus de quota (`evict`) suit la règle de `trimBehind`
     await flush();
     expect(videoBuffer.removed.slice(before[0])).toEqual([[0, 30]]);
     expect(audioBuffer.removed.slice(before[1])).toEqual([[0, 30]]);
+    mse.destroy();
+  });
+});
+
+describe("la surveillance une fois le fichier lu jusqu'au bout", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("une horloge figée sous la fin déjà lue est poussée ; un film fini ne l'est pas", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    for (const finished of [false, true]) {
+      FakeSource.instances = [];
+      const video = fakeVideo();
+      const mse = await MseSource.attach(video, fakeRemuxer(6), PLAN, { onError: vi.fn() });
+      await vi.waitFor(() => expect((mse as unknown as { ended: boolean }).ended).toBe(true));
+      Object.assign(video, { ended: finished });
+      (video as unknown as { currentTime: number }).currentTime = 5;
+      video.dispatchEvent(new Event("playing"));
+      await vi.advanceTimersByTimeAsync(6000);
+      if (finished) expect(mse.recoveryFacts.frozenNudges).toBe(0);
+      else expect(mse.recoveryFacts.frozenNudges).toBeGreaterThan(0);
+      mse.destroy();
+    }
+  });
+});
+
+/** Sans index, aucun instant ne se rejoint : une coupure ne renvoie plus au début du fichier (24/12/2026). */
+describe("une coupure réseau dans un fichier sans index", () => {
+  afterEach(() => vi.useRealTimers());
+
+  async function cutOnce(transcodedAudio: boolean) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const video = fakeVideo();
+    const onError = vi.fn();
+    const onWarning = vi.fn();
+    let index = 0;
+    let failOnce = false;
+    const seeks: number[] = [];
+    const remuxer = Object.assign(fakeRemuxer(500, 0.2, false), {
+      seekTo: (at: number) => {
+        seeks.push(at);
+        index = 0;
+      },
+      diagnostics: () => ({ presentationDelaySeconds: 0.2, clampedSamples: 0, segmentStartSeconds: index * 2, transcodedAudio }),
+      nextSegment: async () => {
+        if (failOnce) {
+          failOnce = false;
+          throw Object.assign(new Error("Load failed"), { network: true });
+        }
+        index += 1;
+        return { video: [new Uint8Array([index])], audio: new Uint8Array([index]), subtitles: [], endSeconds: index * 2 };
+      },
+    });
+    const mse = await MseSource.attach(video, remuxer, PLAN, { onError, onWarning });
+    await vi.waitFor(() => expect(video.buffered.length > 0 && video.buffered.end(0) > 10).toBe(true));
+    // Le remplissage d'ouverture va au bout de sa cible avant qu'on coupe.
+    await vi.advanceTimersByTimeAsync(20);
+    video.dispatchEvent(new Event("playing"));
+    const buffers = FakeSource.instances[0].buffers;
+    const removed = buffers.map((b) => b.removed.length);
+    // `playing` relance un remplissage, déjà à sa cible : il se referme d'abord.
+    await vi.advanceTimersByTimeAsync(1);
+    failOnce = true;
+    (video as unknown as { currentTime: number }).currentTime = video.buffered.end(0) - 2;
+    await (mse as unknown as { fill: () => Promise<void> }).fill();
+    const readBefore = index;
+    await vi.advanceTimersByTimeAsync(1100);
+    const facts = { seeks, onError, onWarning, readBefore, index, cleared: buffers.some((b, i) => b.removed.slice(removed[i]).some(([, to]) => to > video.currentTime)) };
+    mse.destroy();
+    return facts;
+  }
+
+  it("la lecture continue où elle en était, sans saut, sans vidage, sans avertissement", async () => {
+    const { seeks, onError, onWarning, readBefore, index, cleared } = await cutOnce(false);
+    expect(index).toBeGreaterThan(readBefore);
+    expect(seeks).toEqual([]);
+    expect(cleared).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onWarning).not.toHaveBeenCalled();
+  });
+
+  it("le son ré-encodé ne se reprend pas : une erreur, une seule, sans relire le film", async () => {
+    const { seeks, onError, onWarning } = await cutOnce(true);
+    expect(seeks).toEqual([]);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][1]).toBe("playback");
+    expect(onWarning).not.toHaveBeenCalled();
+  });
+});
+
+// 24/12/2026 : WebKit recharge l'élément quand son processus vidéo s'arrête — source fermée,
+// tampons retirés, tête à zéro, aucune erreur —, puis rouvre la même source, vide. Lue « open », la perte était
+// oubliée, et le film partait au lecteur serveur.
+describe("une source reprise par WebKit puis rouverte", () => {
+  function detach(source: FakeSource) {
+    source.sourceBuffers = [];
+    for (const buffer of source.buffers) {
+      Object.defineProperty(buffer, "buffered", {
+        get: () => {
+          throw new DOMException("removed", "InvalidStateError");
+        },
+      });
+    }
+  }
+  /** Le rechargement de WebKit, dans son ordre : tout est refermé et rouvert avant le premier événement. */
+  function reclaim(video: HTMLVideoElement) {
+    const source = FakeSource.instances.at(-1)!;
+    Object.defineProperty(video, "buffered", { get: () => ({ length: 0 }) as unknown as TimeRanges, configurable: true });
+    detach(source);
+    video.currentTime = 0;
+    source.readyState = "open";
+    source.dispatchEvent(new Event("sourceclose"));
+    source.dispatchEvent(new Event("sourceopen"));
+  }
+  async function playingAt(seconds: number) {
+    const video = fakeVideo();
+    const onError = vi.fn();
+    const remuxer = fakeRemuxer(500);
+    const mse = await MseSource.attach(video, remuxer, PLAN, { onError });
+    await until(() => video.buffered.length > 0 && video.buffered.end(0) >= seconds + 2, "du média devant la tête");
+    video.currentTime = seconds;
+    // Le chien de garde retient la dernière position jouée.
+    await new Promise((r) => setTimeout(r, 300));
+    return { video, onError, mse, remuxer };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 700));
+
+  it("reste perdue une fois rouverte, le dit une seule fois, et garde la position jouée", async () => {
+    const { video, onError, mse, remuxer } = await playingAt(12);
+    const seeks = remuxer.seeks.length;
+    reclaim(video);
+    expect(mse.lost).toBe(true);
+    await settle();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0]).toMatch(/^source perdue \(MediaSource open/);
+    expect(mse.reclaimed).toBe(true);
+    expect(mse.position).toBeCloseTo(12, 1);
+    expect(FakeSource.instances[0].buffers).toHaveLength(2);
+    // Aucune reprise interne vers le zéro du rechargement.
+    expect(remuxer.seeks).toHaveLength(seeks);
+    mse.destroy();
+  });
+
+  it("le dit aussi quand les tampons partent sans aucun événement", async () => {
+    const { onError, mse } = await playingAt(8);
+    detach(FakeSource.instances[0]);
+    await settle();
+    expect(mse.lost).toBe(true);
+    expect(onError).toHaveBeenCalledTimes(1);
+    mse.destroy();
+  });
+
+  it("le dit pendant une pause", async () => {
+    const { video, onError, mse } = await playingAt(8);
+    (video as unknown as { paused: boolean }).paused = true;
+    reclaim(video);
+    await settle();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(mse.position).toBeCloseTo(8, 1);
+    mse.destroy();
+  });
+
+  it("reprend à la cible d'un saut demandé, pas à l'endroit quitté", async () => {
+    const { video, onError, mse } = await playingAt(12);
+    void mse.seek(900);
+    reclaim(video);
+    await settle();
+    expect(mse.position).toBe(900);
+    expect(onError).toHaveBeenCalledTimes(1);
+    mse.destroy();
+  });
+
+  it("un échec de décodage n'est pas une source reprise, même quand l'erreur arrive après la fermeture", async () => {
+    const { video, onError, mse } = await playingAt(12);
+    const source = FakeSource.instances[0];
+    source.readyState = "closed";
+    source.dispatchEvent(new Event("sourceclose"));
+    Object.defineProperty(video, "error", { value: { code: 3, message: "Media failed to decode" }, configurable: true });
+    video.dispatchEvent(new Event("error"));
+    await settle();
+    expect(mse.reclaimed).toBe(false);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0]).toContain("élément code 3");
+    mse.destroy();
+  });
+
+  // 28/12/2026 : Firefox laisse la source ouverte derrière un échec de décodage. Tout était chargé, aucun envoi ne suivait, et le
+  // film restait figé sans que l'hôte en sache rien.
+  function decodeFails(video: HTMLVideoElement) {
+    Object.defineProperty(video, "error", { value: { code: 3, message: "NS_ERROR_DOM_MEDIA_DECODE_ERR" }, configurable: true });
+    video.dispatchEvent(new Event("error"));
+  }
+
+  it("un élément en erreur est perdu, même si la source reste ouverte et que plus rien ne s'envoie", async () => {
+    const { video, onError, mse } = await playingAt(12);
+    video.dispatchEvent(new Event("playing"));
+    decodeFails(video);
+    expect(FakeSource.instances[0].readyState).toBe("open");
+    expect(mse.lost).toBe(true);
+    await settle();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][0]).toMatch(/^source perdue \(MediaSource open, élément code 3/);
+    // Le passage du film peut y être pour quelque chose : l'hôte a le droit de sauter au-delà.
+    expect(mse.reclaimed).toBe(false);
+    expect(mse.position).toBeCloseTo(12, 1);
+    mse.destroy();
+  });
+
+  it("à l'ouverture, avant la première lecture, l'hôte garde son propre chemin", async () => {
+    const { video, onError, mse } = await playingAt(12);
+    decodeFails(video);
+    expect(mse.lost).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    mse.destroy();
+  });
+
+  it("détruite, elle ne dit plus rien", async () => {
+    const { video, onError, mse } = await playingAt(8);
+    reclaim(video);
+    mse.destroy();
+    await settle();
+    expect(mse.lost).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Le son copié qui s'arrête avant l'image, et la surveillance une fois le fichier lu jusqu'au bout
+ * (24/12/2026).
+ */
+describe("la fin du son avant celle de l'image", () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** `soundSegments` segments avec du son, puis l'image seule ; `total` en tout. */
+  function shortSound(soundSegments: number, total: number) {
+    let index = 0;
+    const remember = vi.fn();
+    const remuxer = Object.assign(fakeRemuxer(total), {
+      seekTo: (at: number) => {
+        index = Math.floor(at / 2);
+      },
+      rememberMissingSound: remember,
+      missingSoundFillable: true,
+      nextSegment: async () => {
+        if (index >= total) return null;
+        index += 1;
+        return { video: [new Uint8Array([index & 0xff])], audio: index <= soundSegments ? new Uint8Array([1]) : null, subtitles: [], endSeconds: index * 2 };
+      },
+    });
+    Object.defineProperty(remuxer, "copiedSoundMissing", { get: () => index > soundSegments + 2, configurable: true });
+    return { remuxer, remember };
+  }
+
+  it.each([
+    ["le tampon est plein", 7, true],
+    ["la tête est au bout du son", 7.8, false],
+  ])("%s : la main à l'hôte une fois, ici, et la piste est retenue", async (_name, head, full) => {
+    const video = fakeVideo();
+    const onError = vi.fn();
+    const { remuxer, remember } = shortSound(4, 5000);
+    const read = remuxer.nextSegment;
+    let sent = 0;
+    (remuxer as { nextSegment: () => Promise<RemuxSegment | null> }).nextSegment = async () => {
+      sent += 1;
+      // Une vraie lecture prend du temps : sans cette pause, les 5 000 segments passent d'un trait.
+      if (sent > 8) await new Promise((r) => setTimeout(r, 5));
+      if (sent === 20 && full) FakeSource.instances[0].buffers[0].quotaOnNextAppend = true;
+      return read();
+    };
+    const mse = await MseSource.attach(video, remuxer, PLAN, { onError });
+    await until(() => sent > 8 && video.buffered.length > 0 && video.buffered.end(0) === 8, "le son est tamponné jusqu'au bout");
+    expect(onError).not.toHaveBeenCalled();
+    (video as unknown as { currentTime: number }).currentTime = head;
+    await (mse as unknown as { fill: () => Promise<void> }).fill();
+    expect(sent).toBeLessThanOrEqual(20);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][1]).toBe("playback");
+    expect(mse.lost).toBe(true);
+    expect(mse.position).toBe(head);
+    expect(remember).toHaveBeenCalledTimes(1);
+    mse.destroy();
+  });
+
+  it("une piste qu'on ne ré-encode pas : un trou s'enjambe comme avant, sans rien demander à l'hôte", async () => {
+    const video = fakeVideo();
+    const onError = vi.fn();
+    const { remuxer, remember } = shortSound(4, 5000);
+    Object.assign(remuxer, { missingSoundFillable: false });
+    const read = remuxer.nextSegment;
+    let sent = 0;
+    // L'image seule de 8 à 40 s, puis le son revient.
+    (remuxer as { nextSegment: () => Promise<RemuxSegment | null> }).nextSegment = async () => {
+      sent += 1;
+      if (sent > 8) await new Promise((r) => setTimeout(r, 5));
+      const segment = await read();
+      if (segment && sent > 20) segment.audio = new Uint8Array([1]);
+      return segment;
+    };
+    Object.defineProperty(remuxer, "copiedSoundMissing", { get: () => sent > 6 && sent <= 20 });
+    const mse = await MseSource.attach(video, remuxer, PLAN, { onError });
+    await until(() => sent > 8 && video.buffered.length > 0 && video.buffered.end(0) === 8, "le son est tamponné jusqu'au trou");
+    // La tête au bout du son, en plein trou : là où une piste ré-encodable rend la main.
+    (video as unknown as { currentTime: number }).currentTime = 7.8;
+    await until(() => sent > 22, "la lecture passe le trou");
+    expect(onError).not.toHaveBeenCalled();
+    expect(remember).not.toHaveBeenCalled();
+    expect(mse.lost).toBe(false);
+    mse.destroy();
+  });
+
+  it("une piste qu'on ne ré-encode pas, tout lu et rien sous la tête : le lecteur serveur, une fois, sans reconstruction", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const video = fakeVideo();
+    const onError = vi.fn();
+    const { remuxer, remember } = shortSound(4, 5);
+    Object.assign(remuxer, { missingSoundFillable: false });
+    const mse = await MseSource.attach(video, remuxer, PLAN, { onError });
+    await vi.waitFor(() => expect((mse as unknown as { ended: boolean }).ended).toBe(true));
+    Object.defineProperty(remuxer, "copiedSoundMissing", { get: () => true });
+    for (const buffer of FakeSource.instances[0].buffers) buffer.setBuffered(0, 0);
+    (video as unknown as { currentTime: number }).currentTime = 9;
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][1]).toBe("playback");
+    // Pas « perdue » : c'est ce que l'hôte lit pour reconstruire au lieu de passer la main.
+    expect(mse.lost).toBe(false);
+    expect(remember).not.toHaveBeenCalled();
+    mse.destroy();
+  });
+
+  it("une fin muette lue jusqu'au bout avant que la tête y soit se finit comme avant", async () => {
+    const video = fakeVideo();
+    const onError = vi.fn();
+    const { remuxer, remember } = shortSound(10, 14);
+    const mse = await MseSource.attach(video, remuxer, PLAN, { onError });
+    await until(() => (mse as unknown as { ended: boolean }).ended, "le fichier est lu jusqu'au bout");
+    expect(onError).not.toHaveBeenCalled();
+    expect(remember).not.toHaveBeenCalled();
+    mse.destroy();
+  });
+
+  it("un saut dans la fin muette, tout lu et rien sous la tête : la main à l'hôte, là où le saut visait", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const video = fakeVideo();
+    const onError = vi.fn();
+    const { remuxer } = shortSound(4, 5);
+    const mse = await MseSource.attach(video, remuxer, PLAN, { onError });
+    await vi.waitFor(() => expect((mse as unknown as { ended: boolean }).ended).toBe(true));
+    Object.defineProperty(remuxer, "copiedSoundMissing", { get: () => true });
+    for (const buffer of FakeSource.instances[0].buffers) buffer.setBuffered(0, 0);
+    (video as unknown as { currentTime: number }).currentTime = 9;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(mse.position).toBe(9);
+    mse.destroy();
+  });
+
+  it("une horloge figée sous la fin déjà lue est poussée ; un film fini ne l'est pas", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    for (const finished of [false, true]) {
+      FakeSource.instances = [];
+      const video = fakeVideo();
+      const mse = await MseSource.attach(video, fakeRemuxer(6), PLAN, { onError: vi.fn() });
+      await vi.waitFor(() => expect((mse as unknown as { ended: boolean }).ended).toBe(true));
+      Object.assign(video, { ended: finished });
+      (video as unknown as { currentTime: number }).currentTime = 5;
+      video.dispatchEvent(new Event("playing"));
+      await vi.advanceTimersByTimeAsync(6000);
+      if (finished) expect(mse.recoveryFacts.frozenNudges).toBe(0);
+      else expect(mse.recoveryFacts.frozenNudges).toBeGreaterThan(0);
+      mse.destroy();
+    }
+  });
+});
+
+/** Sans index, aucun instant ne se rejoint : une coupure ne renvoie plus au début du fichier (24/12/2026). */
+describe("une coupure réseau dans un fichier sans index", () => {
+  afterEach(() => vi.useRealTimers());
+
+  async function cutOnce(transcodedAudio: boolean) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const video = fakeVideo();
+    const onError = vi.fn();
+    const onWarning = vi.fn();
+    let index = 0;
+    let failOnce = false;
+    const seeks: number[] = [];
+    const remuxer = Object.assign(fakeRemuxer(500, 0.2, false), {
+      seekTo: (at: number) => {
+        seeks.push(at);
+        index = 0;
+      },
+      diagnostics: () => ({ presentationDelaySeconds: 0.2, clampedSamples: 0, segmentStartSeconds: index * 2, transcodedAudio }),
+      nextSegment: async () => {
+        if (failOnce) {
+          failOnce = false;
+          throw Object.assign(new Error("Load failed"), { network: true });
+        }
+        index += 1;
+        return { video: [new Uint8Array([index])], audio: new Uint8Array([index]), subtitles: [], endSeconds: index * 2 };
+      },
+    });
+    const mse = await MseSource.attach(video, remuxer, PLAN, { onError, onWarning });
+    await vi.waitFor(() => expect(video.buffered.length > 0 && video.buffered.end(0) > 10).toBe(true));
+    // Le remplissage d'ouverture va au bout de sa cible avant qu'on coupe.
+    await vi.advanceTimersByTimeAsync(20);
+    video.dispatchEvent(new Event("playing"));
+    const buffers = FakeSource.instances[0].buffers;
+    const removed = buffers.map((b) => b.removed.length);
+    // `playing` relance un remplissage, déjà à sa cible : il se referme d'abord.
+    await vi.advanceTimersByTimeAsync(1);
+    failOnce = true;
+    (video as unknown as { currentTime: number }).currentTime = video.buffered.end(0) - 2;
+    await (mse as unknown as { fill: () => Promise<void> }).fill();
+    const readBefore = index;
+    await vi.advanceTimersByTimeAsync(1100);
+    const facts = { seeks, onError, onWarning, readBefore, index, cleared: buffers.some((b, i) => b.removed.slice(removed[i]).some(([, to]) => to > video.currentTime)) };
+    mse.destroy();
+    return facts;
+  }
+
+  it("la lecture continue où elle en était, sans saut, sans vidage, sans avertissement", async () => {
+    const { seeks, onError, onWarning, readBefore, index, cleared } = await cutOnce(false);
+    expect(index).toBeGreaterThan(readBefore);
+    expect(seeks).toEqual([]);
+    expect(cleared).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onWarning).not.toHaveBeenCalled();
+  });
+
+  it("le son ré-encodé ne se reprend pas : une erreur, une seule, sans relire le film", async () => {
+    const { seeks, onError, onWarning } = await cutOnce(true);
+    expect(seeks).toEqual([]);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][1]).toBe("playback");
+    expect(onWarning).not.toHaveBeenCalled();
+  });
+});
+
+// Une ouverture sur un lien trop faible pour le premier segment (28/12/2026) : 64 Mb/s à 0,3, rien en 48 s.
+describe("changer de source avant le premier segment", () => {
+  const lane = { info: { id: 1, timescale: 1000 } } as never;
+  /** Un fichier dont rien n'arrive, tant que `light` est faux ; ses lectures se coupent comme les vraies. */
+  function silent() {
+    let cut: ((e: Error) => void) | null = null;
+    const state = { light: false };
+    const seeks: number[] = [];
+    let at = 0;
+    const remuxer = Object.assign(fakeRemuxer(500), {
+      seekTo: (s: number) => void (seeks.push(s), (at = s)),
+      abandonReads: () => cut?.(new ReadAbandoned()),
+      nextSegment: (): Promise<RemuxSegment> => {
+        if (!state.light) return new Promise((_, reject) => (cut = reject));
+        const from = at;
+        at += 2;
+        const video = [mediaSegment({ id: 1, timescale: 1000 } as unknown as MuxTrackInfo, 1, [{ data: new Uint8Array(4), decodeTime: from * 1000, duration: 2000, compositionOffset: 0, isKeyframe: true }])];
+        return Promise.resolve({ video, audio: null, subtitles: [], endSeconds: at } as unknown as RemuxSegment);
+      },
+    });
+    return { remuxer, seeks, state, place: (s: number) => void (at = s) };
+  }
+
+  it.each([0, 1200])("ouverte à %s s : l'original se suspend, et la version allégée prend sa place sans saut", async (start) => {
+    if (start) mediaStartsAtDefault = start;
+    const video = fakeVideo();
+    const { remuxer, seeks, state, place } = silent();
+    const mse = await MseSource.attach(video, remuxer, { ...PLAN, audioInit: null, audioMimeType: null }, { onError: () => {} }, start);
+    await until(() => mse.holdReading(true), "la suspension");
+    expect(mse.canChangeSource).toBe(true);
+    const before = seeks.length;
+    let head = -1;
+    const done = await mse.changeSource((ends) => {
+      head = ends.head;
+      state.light = true;
+      place(start);
+      return { at: start, video: { mime: "video/mp4", init: new Uint8Array(1), lane }, audio: null };
+    }, true);
+    expect(done).toBe(true);
+    expect(head).toBe(start);
+    await until(() => mse.joins === 1 && video.buffered.length > 0, "le premier segment allégé");
+    // Un saut écrirait la tête sur un tampon vide, que WebKit n'honore jamais.
+    expect(seeks.length).toBe(before);
+    expect(video.currentTime).toBeGreaterThanOrEqual(start);
+    mse.destroy();
+  });
+
+  it("une reprise rendue à l'original repart de sa position, pas du début du film", async () => {
+    mediaStartsAtDefault = 1200;
+    const { remuxer, seeks } = silent();
+    const mse = await MseSource.attach(fakeVideo(), remuxer, { ...PLAN, audioInit: null, audioMimeType: null }, { onError: () => {} }, 1200);
+    await until(() => mse.holdReading(true), "la suspension");
+    mse.holdReading(false);
+    await until(() => seeks.length === 2, "la relecture");
+    expect(seeks).toEqual([1200, 1200]);
     mse.destroy();
   });
 });

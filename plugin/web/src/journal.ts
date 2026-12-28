@@ -47,6 +47,11 @@ export interface PlaybackEntry {
   watchedSeconds: number;
   /** Les fois où Lumen a rouvert sa source à la position, après une panne ou un retour d'arrière-plan. */
   rebuilds: number;
+  /**
+   * Les changements de source sur un lien faible, quand il y en a eu : passages en version allégée (`b`), retours (`r`), essais
+   * de retour (`e`), préparations rendues (`a`), rechargements (`c`), secondes en allégé (`s`), raccord le plus long (`m`, ms).
+   */
+  fluid?: string;
   /** Une erreur de lecture a-t-elle fait renégocier le flux ? */
   errors: number;
 }
@@ -121,6 +126,11 @@ export class PlaybackRecorder {
 
   rebuilt(): void {
     this.entry.rebuilds += 1;
+  }
+
+  /** Par ouverture : une réouverture en a un second. */
+  fluid(summary: string | undefined): void {
+    if (summary) this.entry.fluid = [this.entry.fluid, summary].filter(Boolean).join(" | ").slice(0, 200);
   }
 
   error(): void {
