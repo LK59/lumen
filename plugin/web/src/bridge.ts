@@ -1425,8 +1425,8 @@ async function open(self: LumenPlayer, element: HTMLVideoElement, options: Strea
   // la différence : il redemande, puis attend 48 s que le réseau revienne — c'est juste dans Laterna, où
   // l'autre lecteur a besoin du même réseau. Ici jellyfin-web sait transcoder : au quatrième refus
   // rapproché (le moteur a épuisé ses tentatives sur un morceau), on lui rend la main tout de suite.
-  // Une piste AAC dont les canaux sont décrits par un PCE est copiée telle quelle là où le navigateur
-  // la prend. S'il la refuse avant la première image, le moteur retient le refus (`takePceCopyRefusal`,
+  // Une piste AAC dont les canaux sont décrits par un PCE, ou une piste Dolby ou FLAC, est copiée telle quelle
+  // là où le navigateur dit la prendre. S'il la refuse avant la première image, le moteur retient le refus (`takePceCopyRefusal`,
   // vrai une seule fois) et la même ouverture, refaite, décode la piste. Sans ce geste, que l'hôte fait
   // dans Laterna, le refus finissait ici en transcodage par le serveur. Une fois par flux, et jamais
   // après une image : une panne plus tard ne dit rien de cette copie.
@@ -1435,7 +1435,7 @@ async function open(self: LumenPlayer, element: HTMLVideoElement, options: Strea
     const current = state.current;
     if (pictured || state.pceRetried || !current || !engine.takePceCopyRefusal(message)) return false;
     state.pceRetried = true;
-    log("the browser refused this AAC track as it is, reopening with the track decoded");
+    log("the browser refused this audio track as it is, reopening with the track decoded");
     void reopen(self, current, startSeconds, resume?.paused ?? false).then((reopened) => {
       if (!reopened) handOver(self, "mediadecodeerror");
     });

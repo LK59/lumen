@@ -139,6 +139,21 @@ export function newAudioDemuxStats(): AudioDemuxStats {
   return { scanned: 0, gaveUp: 0 };
 }
 
+/** Au-delà, ce n'est plus le retard d'un encodeur MP3 (1 105 échantillons pour LAME, 138 ms à 8 kHz) : ignoré. */
+const MAX_ENCODER_DELAY_US = 250_000;
+
+/**
+ * Ce que le Matroska demande de retrancher aux instants d'une piste MP3 (`CodecDelay`), en µs.
+ *
+ * Un encodeur MP3 pose du silence devant le son, et aucun navigateur ne l'enlève : le bip d'une mire
+ * sortait 23 ms après son éclair à 48 kHz, 25 ms à 44,1 (Chromium, Firefox et WebKit, 29/12/2026). Un MP4
+ * le dit dans sa liste de montage, déjà suivie. Le MP3 seul : les autres codecs gardent leurs instants.
+ */
+function encoderDelayUs(track: MatroskaTrack): number {
+  const us = track.codecId === "A_MPEG/L3" ? (track.codecDelayNs ?? 0) / 1000 : 0;
+  return us <= MAX_ENCODER_DELAY_US ? us : 0;
+}
+
 /**
  * Les paquets d'une piste à partir de `fromSeconds` : le dernier dont l'instant est ≤, puis tous les
  * suivants jusqu'à la fin de la piste.
@@ -165,6 +180,7 @@ export async function* audioPacketsFrom(
     (beforeIndex ? null : clusterOffsetForTime(file, searchUs)) ?? file.firstClusterOffset ?? file.segmentDataStart;
   const reader = createSampleReader(source, file, start);
   const laced = lacedTimeline(track);
+  const delayUs = encoderDelayUs(track);
 
   let pending: DemuxedAudioPacket | null = null;
   let started = false;
@@ -215,7 +231,7 @@ export async function* audioPacketsFrom(
       continue;
     }
     watch.heard(sample.timestampUs);
-    yield* admitted(laced.push(sample.timestampUs, sample.durationUs, sample.data));
+    yield* admitted(laced.push(sample.timestampUs - delayUs, sample.durationUs, sample.data));
   }
   const until = watch.ended();
   if (until !== null) {

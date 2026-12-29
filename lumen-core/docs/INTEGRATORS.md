@@ -7,9 +7,9 @@ tags of this repository. Only [`src/index.ts`](../src/index.ts) is the contract:
 **The rule.** Whatever is added for slow connections is an option, off by default, listed here under *New, off by default*.
 Fixes are not options: the ones a host can notice are under *Behaviour*.
 
-**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.24 is the engine
-of Lumen 0.1.24.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
-be edited: `^0.1.24` never brings you a breaking change. A type that becomes stricter counts as one.
+**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.25 is the engine
+of Lumen 0.1.25.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
+be edited: `^0.1.25` never brings you a breaking change. A type that becomes stricter counts as one.
 
 **When you update**, with npm, there is nothing else to do than install. From the sources, take the engine's whole `src/` at one version, with the four files served as they are
 (`truehdWorker.mjs`, `truehd-wasm.mjs`, `ac3dts-wasm.mjs`, `aac-wasm.mjs`): the bundle and those files go together. Their
@@ -17,6 +17,48 @@ names, and `build.mjs`, have not changed since before 0.1.18.0. Change `configur
 remembers about a browser is tied to it. If your own type check covers these sources, include `src/types/` and use
 TypeScript 6: version 5.9 reports two errors in `audioTranscode.ts`, the same ones since before 0.1.18.0.
 A host that remembers which files were refused should forget them at each update.
+
+## 0.1.25.0
+
+Nothing has to be edited, and a file that played before plays the same way. More files play, so a host that sent VP9, WebM, MP3,
+PCM or Vorbis elsewhere before asking can now ask.
+
+**New: formats**, each on the browsers that play it.
+
+- **Containers**: WebM. One recorded without an index, as `MediaRecorder` writes them, plays from the start, without seeking, and
+  its duration grows as it loads. If a plain `<video src>` already plays the file, you do not need the engine for it.
+- **Video**: VP9, profile 0 and profile 2 in 10-bit, in Matroska, WebM and MP4. It is copied, like H.264, HEVC and AV1. VP8 is still
+  refused with `video-unsupported`.
+- **Sound**, decoded then re-encoded like DTS:
+  - MP3, where the browser has `AudioDecoder`. MP2 is still refused.
+  - PCM in mono, stereo, 5.1 and 7.1, from Matroska, MP4 and MOV. Any other channel count is refused, and so is a 5.1 or a 7.1 in
+    an MP4 or a MOV that does not state the order of its channels.
+  - Vorbis, where the browser decodes it: mono and stereo, and 3.0 and 5.1 except in Safari.
+- **Subtitles**: WebVTT tracks inside a WebM or a Matroska are in `subtitleTracks`, with the other text tracks.
+- In a file with several audio tracks, one of these can now be the track that opens, if the language or the default flag points at it.
+
+**New, off by default.**
+
+- **Relays**: `openWithRelay` opens a file with up to two functions of yours, `fallback` for what the engine declines and `lighter` for
+  a slow connection. `followLighter` is the second one alone, for a host that keeps its own opening. [`RELAYS.md`](RELAYS.md) says who
+  does what and gives the HTTP contract, with an example server. `probePlaybackPath`, `FluidSwitch` and `FluidHost` have not changed.
+- **Image subtitles** (PGS of Blu-rays, VobSub of DVDs, in Matroska): create one `ImageSubtitles` per film with the `<video>`, give it
+  to every opening as `imageSubtitles`, choose a track with `select(number)`, and `destroy()` it at the end. The tracks are in
+  `playback.imageSubtitleTracks`; `subtitleTracks` still holds text only. Make the video's parent full screen, not the `<video>`: the
+  pictures are beside it. Details in [`ENGINE.md`](ENGINE.md#image-subtitles).
+- [`examples/player.ts`](../examples/player.ts) uses both. If you copied the previous one, your copy still works; `handOver` is now
+  `relay.fallback`.
+
+**Behaviour**, only after a real failure of the sound.
+
+- **The encoder fails** although the browser said it would work: the next plan is tried, the same channels in the other codec, then
+  fewer channels. The page remembers the plan that failed. An encoder that never answers gets one more plan, so such an opening may
+  take 16 seconds to fail instead of 8. When nothing works, the error is the same.
+- **The browser refuses a sound copied as it is**, before the first picture: `takeCopyRefusal(message)` answers `true`, once, for
+  AC-3, E-AC-3 and FLAC as well as for AAC. Reopen, and the track is decoded. Call `noteCopyWorked()` at the first picture. These are
+  the new names of `takePceCopyRefusal` and `notePceCopyWorked`, which still work: if you call them already, there is nothing to do.
+  A failure of the picture or of the network never counts. The refusal is remembered for this browser and your
+  `configureHost({ build })`.
 
 ## 0.1.24.0
 

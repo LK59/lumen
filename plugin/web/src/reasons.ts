@@ -6,7 +6,7 @@ import type { ErrorCode } from "../../../lumen-core/src/index";
  * d'origine suit, elle porte le détail (codec, réponse du serveur) et c'est elle que les anciens relevés contiennent.
  */
 const ENGLISH: Record<ErrorCode, string> = {
-  "container-unsupported": "not an MKV or MP4 file this player can read",
+  "container-unsupported": "not an MKV, WebM, MP4 or MOV file this player can read",
   "container-invalid": "the file is damaged",
   "no-video": "the file has no video track",
   "video-unsupported": "this browser cannot play this video format",

@@ -26,6 +26,8 @@ export { appleAudioToolbox };
 import { audioConfigFor } from "./codecConfig";
 import { containerAccepts } from "./mseSource";
 import { extractAudioSpecificConfig, opusSampleEntry, parseAacConfig } from "./mp4SampleEntries";
+import { pcmTrackKnown } from "./pcmAudio";
+import { vorbisTranscodable } from "./vorbisAudio";
 
 /** AAC-LC. The one encoder both an iPhone and a desktop browser were measured to offer. */
 const TARGET_CODEC = "mp4a.40.2";
@@ -102,6 +104,8 @@ function bitrateLadder(channels: number): number[] {
 /** Pour les tests : l'état d'une page neuve. */
 export function forgetBitrateCeilings(): void {
   ceilings.clear();
+  failedPlans.clear();
+  knownPlans.clear();
 }
 
 /**
@@ -151,10 +155,17 @@ export function audioDecoderExists(track: MatroskaTrack): boolean {
 
 export function transcodableAudio(track: MatroskaTrack): boolean {
   if (track.codecId === "A_OPUS") return (track.audio?.channels ?? 2) <= 2;
+  if (track.codecId === "A_VORBIS") return vorbisTranscodable(track);
+  // Le MP3 (29/12/2026) : décodé par l'AudioDecoder du navigateur (ownAudio.ts), le seul décodeur qu'il ait ici.
+  // Là où cette API manque, la piste reste refusée comme avant — et ne passe pas, au choix de la piste
+  // d'ouverture, devant une piste qui, elle, se lit.
+  if (track.codecId === "A_MPEG/L3") return typeof (globalThis as { AudioDecoder?: unknown }).AudioDecoder === "function";
   // L'AAC se copie partout — sauf un PCE que ce navigateur ne prend pas et qu'aucune configuration
   // standard ne décrit (DECISIONS.md §62) : décodé par l'AudioDecoder du navigateur, comme l'Opus
   // (ownAudio.ts).
   if (track.codecId === "A_AAC") return aacPlan(track.codecPrivate, { pceAccepted: effectivePceAnswer(track.codecPrivate) }).action === "decode";
+  // Le PCM : aucun navigateur ne le prend dans MediaSource. Seulement là où le format et la disposition sont sûrs.
+  if (track.codecId.startsWith("A_PCM/")) return pcmTrackKnown(track);
   return DECODABLE_HERE.has(track.codecId);
 }
 
@@ -242,6 +253,13 @@ interface Primed {
   firstSeconds: number | null;
 }
 
+interface PrimingFailure {
+  error: string;
+  timedOut: boolean;
+  /** L'encodeur lui-même a refusé ou s'est tu — pas un son qui n'est pas arrivé, ni une piste finie trop tôt. */
+  encoderFault: boolean;
+}
+
 /**
  * Un bloc sans une image — la piste se tait ici (`silentUntil`, audioDemux.ts) — vaut huit trames AAC de
  * silence pour l'amorçage (24/12/2026) : ouvert dans la fin muette d'une piste, l'encodeur n'aurait
@@ -262,7 +280,7 @@ async function primeEncoder(
   decoder: SoftwareAudioTrack,
   fromSeconds: number,
   outChannels: number
-): Promise<Primed | { error: string; timedOut: boolean }> {
+): Promise<Primed | PrimingFailure> {
   let description: Uint8Array | null = null;
   let encoderError: string | null = null;
   // The encoder has to exist before the object that owns it, and it keeps handing frames back
@@ -300,7 +318,7 @@ async function primeEncoder(
     encoder.configure(config);
   } catch (error) {
     close();
-    return { error: error instanceof Error ? error.message : String(error), timedOut: false };
+    return { error: error instanceof Error ? error.message : String(error), timedOut: false, encoderFault: true };
   }
   trace(`transcodage audio : encodeur configuré (${config.codec}, ${describeRate(config)}), amorçage à ${fromSeconds.toFixed(1)} s`);
 
@@ -383,7 +401,7 @@ async function primeEncoder(
 
   if (encoderError) {
     close();
-    return { error: `Encodage audio refusé : ${encoderError}`, timedOut: false };
+    return { error: `Encodage audio refusé : ${encoderError}`, timedOut: false, encoderFault: true };
   }
   if (!description) {
     close();
@@ -394,9 +412,59 @@ async function primeEncoder(
           : `Le son n'est pas arrivé en ${PRIMING_LIMIT_MS / 1000} s.`
         : "L'encodeur audio n'a pas décrit le flux qu'il produit.",
       timedOut,
+      encoderFault: timedOut && readingFrom === null,
     };
   }
   return { encoder, description, config, sink, firstSeconds };
+}
+
+/**
+ * Essaie un plan pour de vrai, à chaque débit que le navigateur dit accepter, du meilleur au plus
+ * sobre — puis rien d'imposé. `isConfigSupported` peut dire oui à un débit que l'encodeur refuse
+ * ensuite, et ce refus ne doit pas coûter le son quand un débit plus bas, ou celui du navigateur,
+ * aurait marché.
+ */
+async function primePlan(
+  Encoder: typeof AudioEncoder,
+  plan: TranscodePlan,
+  sampleRate: number,
+  decoder: SoftwareAudioTrack,
+  fromSeconds: number
+): Promise<Primed | PrimingFailure> {
+  let failure: PrimingFailure = { error: "", timedOut: false, encoderFault: false };
+  for (const config of await supportedConfigs(plan.codec, sampleRate, plan.channels)) {
+    const attempt = await primeEncoder(Encoder, config, decoder, fromSeconds, plan.channels);
+    if ("encoder" in attempt) {
+      if (failedPlans.size === 0 || layoutKnown(plan, attempt.description)) return attempt;
+      try {
+        attempt.encoder.close();
+      } catch {
+        // Déjà fermé.
+      }
+      trace(`transcodage audio : ${plan.codec} en ${plan.channels} canaux écarté — la place des canaux n'y est pas sûre`);
+      return { error: "", timedOut: false, encoderFault: true };
+    }
+    failure = attempt;
+    trace(`transcodage audio : ${describeRate(config)} refusé à l'usage (${attempt.error})`);
+    // Un encodeur qui ne répond pas ne répondra pas mieux à un autre débit : huit secondes
+    // d'attente par barreau, ce serait une minute de film figé.
+    if (attempt.timedOut) break;
+  }
+  return failure;
+}
+
+/**
+ * Un Opus multicanal pris en remplacement dit-il où va chaque canal ?
+ *
+ * Celui de WebKit se décrit en famille 255 — six canaux « discrets », sans disposition —, quand la
+ * famille 1 range un 5.1. MediaSource le prend, et n'en joue que l'avant gauche et l'avant droit : le
+ * centre, donc les voix, et les ambiances se taisent (WebKit sous Linux, une fréquence par canal,
+ * 29/12/2026). Et sur un système Apple, l'ordre que l'encodeur Opus attend n'a jamais été mesuré. Dans
+ * les deux cas la stéréo qui suit vaut mieux. Demandé seulement après un échec : un plan de premier
+ * choix garde son chemin.
+ */
+function layoutKnown(plan: TranscodePlan, description: Uint8Array): boolean {
+  return plan.codec !== FALLBACK_CODEC || plan.channels <= 2 || (description[18] === 1 && !appleAudioToolbox());
 }
 
 /**
@@ -441,6 +509,7 @@ export async function chooseTranscodePlan(sampleRate: number, channels: number):
   for (const target of wanted) {
     for (const codec of [TARGET_CODEC, FALLBACK_CODEC]) {
       if (target > appleAacCap(codec)) continue;
+      if (failedPlans.has(failureKey(codec, sampleRate, target))) continue;
       if (!containerAccepts(`audio/mp4; codecs="${codec}"`)) continue;
       if (await firstSupported(codec, sampleRate, target)) {
         chosenTarget = codec;
@@ -473,6 +542,25 @@ export function knownTranscodePlan(sampleRate: number, channels: number): Transc
 
 const knownPlans = new Map<string, TranscodePlan | null>();
 const planKey = (sampleRate: number, channels: number) => `${sampleRate}/${channels}`;
+
+/**
+ * Les plans que le navigateur dit accepter et dont l'encodeur a échoué pour de vrai, pour la page.
+ *
+ * WebKit sous Linux annonce l'AAC 5.1 et répond « Encoding failed » à tous les débits (29/12/2026) : la
+ * piste était perdue alors que la stéréo marchait. Retenu ici, le plan n'est plus proposé — ni à la piste
+ * suivante, ni après un saut ou une reconstruction, qui repaieraient l'essai. Vide tant que rien
+ * n'échoue : les questions posées au navigateur sont alors exactement celles d'avant.
+ */
+const failedPlans = new Set<string>();
+const failureKey = (codec: string, sampleRate: number, channels: number) => `${codec}/${sampleRate}/${channels}`;
+
+/** Repose les questions déjà posées : ce qui a été répondu avant l'échec (ou avant son oubli) ne décrit plus ce qui sortira. */
+async function refreshKnownPlans(): Promise<void> {
+  for (const key of [...knownPlans.keys()]) {
+    const [sampleRate, channels] = key.split("/").map(Number);
+    await chooseTranscodePlan(sampleRate, channels);
+  }
+}
 
 /**
  * The answer to the question above, kept for the places that cannot wait for it.
@@ -670,9 +758,34 @@ export class AudioTranscoder {
     if (wanted !== numberOfChannels) {
       trace(`transcodage audio : disposition unifiée du fichier — ${numberOfChannels} canaux portés à ${wanted}`);
     }
-    const plan = await chooseTranscodePlan(sampleRate, wanted);
+    let plan = await chooseTranscodePlan(sampleRate, wanted);
     // Le décodeur est fermé par `open`, qui attrape tout ce qui sort d'ici en erreur.
     if (!plan) throw withCode("audio-encoder-missing", new Error(`Ce navigateur ne sait produire aucun codec audio en ${wanted} canaux.`));
+    let attempt = await primePlan(Encoder, plan, sampleRate, decoder, fromSeconds);
+    if (!("encoder" in attempt)) {
+      // Le motif rendu si rien ne marche reste celui du premier plan, comme avant.
+      const failure = attempt.error;
+      let silences = 0;
+      while (!("encoder" in attempt) && attempt.encoderFault) {
+        failedPlans.add(failureKey(plan.codec, sampleRate, plan.channels));
+        await refreshKnownPlans();
+        // Deux encodeurs muets, seize secondes : un troisième ne vaut pas l'attente.
+        if (attempt.timedOut && ++silences >= 2) break;
+        const next = await chooseTranscodePlan(sampleRate, wanted);
+        if (!next) break;
+        trace(`transcodage audio : ${plan.codec} en ${plan.channels} canaux échoue ici, essai de ${next.codec} en ${next.channels} canaux`);
+        plan = next;
+        attempt = await primePlan(Encoder, plan, sampleRate, decoder, fromSeconds);
+      }
+      if (!("encoder" in attempt)) {
+        // Plus rien ne marche : la panne n'est peut-être pas celle des plans (encodeurs épuisés, page
+        // reprise). Oubliés, l'ouverture suivante les essaie de nouveau, comme elle l'a toujours fait.
+        failedPlans.clear();
+        await refreshKnownPlans();
+        await chooseTranscodePlan(sampleRate, wanted);
+        throw withCode("audio-conversion-failed", new Error(failure || "L'encodeur audio n'a pas décrit le flux qu'il produit."));
+      }
+    }
     const target = plan.codec;
     const outChannels = plan.channels;
     // Comparé à ce qui a été *demandé*, pas à ce que la source portait : depuis que la
@@ -685,27 +798,7 @@ export class AudioTranscoder {
       trace(`transcodage audio : ${wanted} canaux sans disposition connue, livrés en ${outChannels} (L R C gardés)`);
     }
 
-    // Les débits de l'échelle que le navigateur dit accepter, du meilleur au plus sobre — puis
-    // rien d'imposé. Chacun est essayé *pour de vrai* : `isConfigSupported` peut dire oui à un
-    // débit que l'encodeur refuse ensuite, et ce refus ne doit pas coûter le son quand un débit
-    // plus bas, ou celui du navigateur, aurait marché.
-    const configs = await supportedConfigs(target, sampleRate, outChannels);
-    let primed: Primed | null = null;
-    let failure = "";
-    for (const config of configs) {
-      const attempt = await primeEncoder(Encoder, config, decoder, fromSeconds, outChannels);
-      if ("encoder" in attempt) {
-        primed = attempt;
-        break;
-      }
-      failure = attempt.error;
-      trace(`transcodage audio : ${describeRate(config)} refusé à l'usage (${attempt.error})`);
-      // Un encodeur qui ne répond pas ne répondra pas mieux à un autre débit : huit secondes
-      // d'attente par barreau, ce serait une minute de film figé.
-      if (attempt.timedOut) break;
-    }
-    if (!primed) throw withCode("audio-conversion-failed", new Error(failure || "L'encodeur audio n'a pas décrit le flux qu'il produit."));
-    const { encoder, description, sink, config, firstSeconds } = primed;
+    const { encoder, description, sink, config, firstSeconds } = attempt;
     onPrimed(encoder);
 
     // Asking for a profile is not the same as being given it. The description is the only

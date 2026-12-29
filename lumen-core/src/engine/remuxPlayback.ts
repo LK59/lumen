@@ -15,7 +15,7 @@ import { playerWarning, type PlayerWarning } from "./playerWarning";
 import { HttpByteSource, isNetworkFailure, isReadAbandoned, readZones, type ByteSource, type DiskChunks, type HeldBytes } from "./byteSource";
 import { fromMatroskaTrack, type PlayerTrack } from "./playerTrack";
 import { cueTimeAtOrBefore, keptRangeAt, type MatroskaFile, type MatroskaTrack } from "./matroska";
-import { forgetMediaHeader, mediaHeaderKey, openMediaFile } from "./mediaFile";
+import { forgetMediaHeader, listenToImageBlocks, mediaHeaderKey, openMediaFile } from "./mediaFile";
 import { MseSource, type RecoveryFacts, type UnreadableZoneEvent } from "./mseSource";
 import { buffersChangeType, codecFamily } from "./mseSupport";
 import { isWebKit } from "../support/webkitEngine";
@@ -30,7 +30,9 @@ import { DualReader } from "./dualReader";
 import type { LightSession } from "./lightSession";
 import type { JoinReport } from "./mseJoin";
 import type { SoundNow } from "./fluidSwitch";
-import { simultaneousText } from "./subtitleMarkup";
+import { isImageSubtitleCodec, simultaneousText } from "./subtitleMarkup";
+import type { ImageSubtitles } from "./imageSubtitles";
+import { ThriftySource } from "./thriftySource";
 
 /** L'attente maximale des octets gardés sur l'appareil, à l'ouverture — voir `RemuxPlaybackOptions.disk`. */
 const DISK_WAIT_MS = 150;
@@ -114,6 +116,11 @@ export interface RemuxPlaybackOptions {
    * l'autre, et basculer ensuite serait refaire la transition qu'elle évite. On ouvre donc dessus.
    */
   audioTrackNumber?: number | null;
+  /**
+   * Ce qui dessine les sous-titres en images du fichier (PGS, VobSub). Le même objet pour toutes les ouvertures d'un film : le choix
+   * du spectateur et les images déjà vues y restent. Absent, ces pistes sont sautées, comme avant.
+   */
+  imageSubtitles?: ImageSubtitles;
   /**
    * La piste son sur laquelle ouvrir, choisie par l'hôte une fois les pistes du fichier connues — pour un
    * hôte qui ne peut pas donner `audioTrackNumber` d'avance parce qu'il ne connaît la piste que par son
@@ -461,6 +468,13 @@ async function probeOpened(source: ByteSource, options: RemuxPlaybackOptions, li
   }
   if (options.dialogue && options.dialogue !== "off") trace(`dialogues améliorés demandés (${options.dialogue === "strong" ? "encore plus fort" : "normal"})`);
 
+  // Avant le remultiplexeur : la première réplique passe dans ce qu'il lit à l'ouverture.
+  const { imageSubtitles } = options;
+  if (imageSubtitles) {
+    const images = imageTracksOf(file);
+    if (images.length > 0) listenToImageBlocks(source, new Set(images.map((t) => t.number)), imageSubtitles.push);
+  }
+
   // Ce que « Son par Lumen » a noté pour un pipeline précédent (un saut y rouvre le décodeur après sa
   // ligne `start`) ne doit pas se lire comme celui de cette ouverture : la ligne d'une série annonçait le
   // DTS de l'épisode d'avant (19/11/2026). Oublié ici, juste avant d'ouvrir.
@@ -489,6 +503,12 @@ async function probeOpened(source: ByteSource, options: RemuxPlaybackOptions, li
       source.close();
     },
   };
+}
+
+/** Les pistes que `ImageSubtitles` sait dessiner. Sans `DecompressionStream`, leurs blocs ne se lisent pas : aucune n'est proposée. */
+function imageTracksOf(file: MatroskaFile): MatroskaTrack[] {
+  if (typeof DecompressionStream === "undefined") return [];
+  return file.tracks.filter((t) => t.type === "subtitle" && t.isEnabled && isImageSubtitleCodec(t.codecId));
 }
 
 /** Une réplique, reconnue à sa piste, son début et son texte. */
@@ -620,6 +640,7 @@ export class RemuxPlayback {
       // Le navigateur a refusé un tampon qu'il disait accepter : son erreur à lui ne porte pas de code.
       throw withCode(errorCode(error, "media-refused"), error);
     }
+    playback.showImageSubtitles();
     return playback;
   }
 
@@ -724,6 +745,26 @@ export class RemuxPlayback {
 
   get subtitleTracks(): PlayerTrack[] {
     return this.remuxer.subtitleTracks().map(fromMatroskaTrack);
+  }
+
+  /**
+   * Les sous-titres en images (PGS, VobSub), à part de `subtitleTracks` : `subtitleAt` n'a pas de texte à en donner, et un hôte qui
+   * ne dessine que du texte aurait une piste muette à son menu. Les montrer demande l'option `imageSubtitles`.
+   */
+  get imageSubtitleTracks(): PlayerTrack[] {
+    return imageTracksOf(this.file).map(fromMatroskaTrack);
+  }
+
+  /** De quoi savoir où en est le film, et relire seul un bloc de sous-titre que l'index désigne. */
+  private showImageSubtitles(): void {
+    const { source } = this;
+    this.options.imageSubtitles?.attach({
+      owner: this,
+      file: this.file,
+      // Le bloc se lit seul : par la lecture ordinaire, un kilo-octet derrière la tête en faisait venir sept millions (29/12/2026).
+      source: source instanceof HttpByteSource ? new ThriftySource(source) : source,
+      fileSeconds: () => this.position - this.presentationDelay,
+    });
   }
 
   private plan: RemuxPlan | null = null;
@@ -991,7 +1032,7 @@ export class RemuxPlayback {
   /**
    * « Améliorer les dialogues » aurait-il prise sur cette piste ? Oui si elle est déjà ré-encodée
    * (DTS, TrueHD… là où le navigateur ne les prend pas), ou si notre chaîne sait la décoder pour la
-   * ré-encoder (`dialogueCanShape`). Non pour un AAC 5.1 ou un MP3 copiés : le menu le dit.
+   * ré-encoder (`dialogueCanShape`). Non pour un Opus 5.1 copié : le menu le dit.
    */
   canShapeDialogue(trackNumber: number): boolean {
     const track = this.file.tracks.find((t) => t.number === trackNumber && t.type === "audio");
@@ -1151,6 +1192,7 @@ export class RemuxPlayback {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.options.imageSubtitles?.detach(this);
     this.video.removeEventListener("timeupdate", this.keepAroundHead);
     this.video.removeEventListener("seeked", this.keepAroundHead);
     this.mse?.destroy();

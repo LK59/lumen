@@ -8,6 +8,7 @@
 // MP4 would store.
 
 import type { MatroskaTrack } from "./matroska";
+import { vp9IsKeyFrame } from "./vp9Config";
 
 export interface DecoderConfig {
   codec: string;
@@ -190,6 +191,9 @@ export function nalLengthSize(codecId: string, codecPrivate: Uint8Array | null):
  * to be looked for rather than assumed to be at the front.
  */
 export function isRandomAccessPoint(data: Uint8Array, codecId: string, lengthSize: number): boolean {
+  // VP9 has no NAL units, but its first byte says it: an intra-only picture flagged as a keyframe
+  // still leans on what came before.
+  if (codecId === "V_VP9") return vp9IsKeyFrame(data) ?? true;
   const hevc = codecId === "V_MPEGH/ISO/HEVC";
   if (!hevc && codecId !== "V_MPEG4/ISO/AVC") return true; // nothing to read; trust the container
 

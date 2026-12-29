@@ -175,7 +175,7 @@ export interface SegmentFlow {
 /** Cette version n'arrive plus aussi vite qu'elle se joue. */
 export function runningLate({ arrivals, waitS, restarting }: SegmentFlow, leadS = Infinity): boolean {
   const last = arrivals.slice(-LATE_SEGMENTS);
-  // Deux fois sa durée : six secondes pour les segments de trois que Jellyfin rend ici.
+  // Deux fois sa durée : six secondes pour les segments de trois que le serveur rend ici.
   const stuckS = Math.max(STUCK_S, 2 * (last.at(-1)?.durationS ?? 0));
   // Le film presque arrêté, deux secondes de plus à attendre se voient.
   return waitS > (restarting ? STUCK_RESTART_S : leadS <= NEARLY_STOPPED_S ? UNSEEN_MIN_S : stuckS) || (last.length === LATE_SEGMENTS && last.every((a) => a.tookS > a.durationS));

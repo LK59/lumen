@@ -42,6 +42,7 @@ export const ID = {
   BlockAddIDType: 0x41e7,
   BlockAddIDExtraData: 0x41ed,
   DefaultDuration: 0x23e383,
+  CodecDelay: 0x56aa,
   Language: 0x22b59c,
   LanguageBCP47: 0x22b59d,
   TrackName: 0x536e,

@@ -48,7 +48,9 @@ export class BufferQueue {
    */
   constructor(
     readonly buffer: SourceBuffer,
-    private readonly why: () => string = () => ""
+    private readonly why: () => string = () => "",
+    /** Le navigateur a refusé une opération sur ce tampon-ci : la phrase de l'erreur ne dit pas lequel. */
+    private readonly onRefused: () => void = () => {}
   ) {}
 
   /**
@@ -95,7 +97,10 @@ export class BufferQueue {
         else resolve();
       };
       const onEnd = () => finish();
-      const onFail = () => finish(new Error(`Le navigateur a refusé une opération sur le tampon. ${this.why()}`));
+      const onFail = () => {
+        if (!settled) this.onRefused();
+        finish(new Error(`Le navigateur a refusé une opération sur le tampon. ${this.why()}`));
+      };
 
       /**
        * A browser that answers neither must not hold the queue for the rest of the session — but

@@ -17,6 +17,7 @@ import { diagArrivedAt, diagInterval, diagNow, diagStallFacts } from "./playback
 import { describeNetwork, isFileReplaced, isNetworkFailure, isReadAbandoned } from "./byteSource";
 import { networkUnstable } from "../support/networkTrouble";
 import { isUnreadableZone } from "./unreadableZone";
+import { noteAudioRefused } from "./copyRefusal";
 import { BufferQueue } from "./bufferQueue";
 import { rangeAround, startJustAfter } from "./timeRanges";
 import { PlaybackGuard } from "./playbackGuard";
@@ -465,11 +466,20 @@ export class MseSource {
       trace("MediaSource ouverte, création des tampons");
       this.videoBuffer = this.source.addSourceBuffer(this.plan.videoMimeType);
       this.videoBuffer.mode = "segments";
-      this.videoOps = new BufferQueue(this.videoBuffer, () => this.elementState());
+      // Le premier tampon refusé porte la faute : l'autre peut tomber à sa suite.
+      let videoRefused = false;
+      this.videoOps = new BufferQueue(this.videoBuffer, () => this.elementState(), () => (videoRefused = true));
       if (this.plan.audioMimeType) {
-        this.audioBuffer = this.source.addSourceBuffer(this.plan.audioMimeType);
+        try {
+          this.audioBuffer = this.source.addSourceBuffer(this.plan.audioMimeType);
+        } catch (error) {
+          noteAudioRefused();
+          throw error;
+        }
         this.audioBuffer.mode = "segments";
-        this.audioOps = new BufferQueue(this.audioBuffer, () => this.elementState());
+        this.audioOps = new BufferQueue(this.audioBuffer, () => this.elementState(), () => {
+          if (!videoRefused) noteAudioRefused();
+        });
       }
       this.watchEvictions(this.videoBuffer, "vidéo");
       if (this.audioBuffer) this.watchEvictions(this.audioBuffer, "audio");

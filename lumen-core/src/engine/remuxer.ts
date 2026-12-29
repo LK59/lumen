@@ -13,6 +13,7 @@
 import { withCode } from "./errorCode";
 import { aacPlan, parseAacConfig, type AacPlan } from "./aacConfig";
 import { effectivePceAnswer, notePceDecision, primePceProbe, resetPceCopyState } from "./aacPceProbe";
+import { codecCopyRefused, forgetCopy, noteCodecCopy } from "./copyRefusal";
 import { deriveDurations, assignDecodeTimes } from "./decodeOrder";
 import { subtitleText, TEXT_SUBTITLE_CODECS, type SubtitleCue } from "./subtitleMarkup";
 import { av1CodecString, joinBytes, strayUnits, avcCodecString, hevcCodecString, isRandomAccessPoint, isRaslPicture, nalLengthSize, dolbyVisionCodecString, withCappedLightLevels } from "./codecConfig";
@@ -23,6 +24,7 @@ import { audioLeadGapSeconds, rememberLeadGap, rememberedLeadGap, rememberShortT
 import { SilenceWatch } from "./audioDemux";
 import { initSegment, mediaSegment, type MuxSample, type MuxTrackInfo } from "./mp4Muxer";
 import { audioSampleEntryFor, isOpusHead, pixelAspectOf, videoSampleEntry } from "./mp4SampleEntries";
+import { vp9CodecString } from "./vp9Config";
 // `opusCopyConsidered` (DECISIONS.md §66) et `geckoEngine` : écrits ici jusqu'au 22/10/2026.
 import { geckoEngine, opusCopyConsidered } from "./browserEngine";
 import {
@@ -37,6 +39,7 @@ import { trace } from "./trace";
 import type { DialogueMode } from "./dialogueEnhance";
 import { diagInterval, diagNow } from "./playbackDiagnosis";
 import { containerAccepts } from "./mseSource";
+import { askVorbis } from "./vorbisAudio";
 import { createSampleReader, type MediaSampleReader } from "./mediaFile";
 import type { ByteSource } from "./byteSource";
 
@@ -203,6 +206,7 @@ function videoCodecString(track: MatroskaTrack): string | null {
   if (track.codecId === "V_MPEGH/ISO/HEVC") return hevcCodecString(track.codecPrivate);
   if (track.codecId === "V_MPEG4/ISO/AVC") return avcCodecString(track.codecPrivate);
   if (track.codecId === "V_AV1") return av1CodecString(track.codecPrivate);
+  if (track.codecId === "V_VP9") return vp9CodecString(track.codecPrivate);
   return null;
 }
 
@@ -284,7 +288,8 @@ function naturalDelivery(track: MatroskaTrack): AudioDelivery {
   // (un film sur une Fire TV, 10/10/2026) : copié tel quel, réécrit sans perte, ou
   // décodé, selon `aacPlan` (DECISIONS.md §62).
   const copyable = track.codecId !== "A_AAC" || trackAacPlan(track).action !== "decode";
-  if (natural && copyable && containerAccepts(`audio/mp4; codecs="${natural}"`)) return "copy";
+  // Et un codec que ce navigateur a dit prendre puis refusé pour de vrai se décode ici.
+  if (natural && copyable && containerAccepts(`audio/mp4; codecs="${natural}"`) && !codecCopyRefused(track)) return "copy";
   return transcodableAudio(track) ? "transcode" : "none";
 }
 
@@ -438,7 +443,8 @@ export function unifiedAudioChannels(file: MatroskaFile, options?: AudioDelivery
   // — elles sortent toutes dans le même codec — et c'est entre elles seulement que le nombre de
   // canaux doit être le même. Une piste copiée garde évidemment les siens.
   const carried = file.tracks.filter(
-    (t) => t.type === "audio" && (perTrack ? naturalDelivery(t) === "transcode" : naturalDelivery(t) !== "none")
+    // Le PCM n'y compte pas, piste par piste : les autres pistes du fichier sortent comme avant sa prise en charge.
+    (t) => t.type === "audio" && (perTrack ? naturalDelivery(t) === "transcode" && !t.codecId.startsWith("A_PCM/") : naturalDelivery(t) !== "none")
   );
   if (carried.length < 2) return null;
 
@@ -498,7 +504,7 @@ export function audioDelivery(track: MatroskaTrack, file?: MatroskaFile, options
  *   **désordonné sur Chromium** (L Rs C R Ls LFE). Donc jusqu'à trois canaux partout, le 5.1 sur
  *   Gecko seulement ; ailleurs il reste copié (règles de Laterna, « ne pas parier sur l'ordre des
  *   canaux »). Safari n'est pas concerné : l'Opus multicanal y part au lecteur serveur.
- * Le reste (MP3, Vorbis, PCM) reste copié.
+ * Le MP3, le Vorbis et le PCM ne sont jamais copiés : ils passent déjà par le ré-encodage, et la question ne se pose pas.
  */
 export function dialogueCanShape(track: MatroskaTrack): boolean {
   const channels = track.audio?.channels ?? 2;
@@ -571,6 +577,7 @@ export function deliveredAudio(track: MatroskaTrack): DeliveredAudio {
  * pour la piste retenue. Quelques `isConfigSupported`, rien de lu dans le fichier.
  */
 export async function primeAudioDelivery(file: MatroskaFile): Promise<void> {
+  for (const track of file.tracks) await askVorbis(track);
   for (const track of file.tracks) {
     if (track.type !== "audio" || audioDelivery(track) !== "transcode") continue;
     try {
@@ -906,7 +913,7 @@ export class Remuxer {
   }
 
   /**
-   * Rouvrir comblerait-il ce silence ? Non pour une piste que notre chaîne ne ré-encode pas (MP3, Vorbis,
+   * Rouvrir comblerait-il ce silence ? Non pour une piste que notre chaîne ne ré-encode pas (Vorbis,
    * AAC 7.1), ni quand un pipeline l'a déjà demandé et que celui-ci copie encore : le suivant copierait
    * de même, et trois reconstructions identiques useraient le budget de l'hôte.
    */
@@ -1019,6 +1026,8 @@ export class Remuxer {
         ? transcodedAudioInfo(transcoder, audioTrack)
         : await describeAudio(source, file, start, audioTrack, preferred, firstPass)
       : null;
+    if (audioTrack && !transcoder) noteCodecCopy(audioTrack);
+    else forgetCopy();
     // Le seul lecteur strict (§93) : une zone illisible y lève `UnreadableZone`, que `MseSource`
     // passe à l'hôte sans reprise. La sonde du son (`describeAudio`) et les transcodeurs gardent
     // le comportement d'avant : c'est ce lecteur-ci qui atteint la zone le premier.

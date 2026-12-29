@@ -10,11 +10,12 @@
 // un seul endroit décide du conteneur, et aucun ne peut l'oublier — c'est ainsi que le MP4 avait
 // fini lu par un chemin à part, qui ne savait rien des pistes ni des sous-titres.
 
-import type { ByteSource } from "./byteSource";
+import { isFileReplaced, isNetworkFailure, isReadAbandoned, type ByteSource } from "./byteSource";
 import { forgetMatroskaHeader, parseMatroska, type MatroskaFile, type MediaSample } from "./matroska";
 import { forgetMp4Header, isIsoBaseMedia, Mp4SampleReader, parseMp4 } from "./mp4Demux";
 import { SampleReader, type SampleReaderOptions } from "./sampleReader";
 import { hevcParameterSets, hevcRecordHasParameterSets, hevcRecordWithParameterSets, nalLengthSize } from "./codecConfig";
+import { isVp9Record, parseVp9KeyFrame, vp9CodecString, vp9Record, type Vp9KeyFrame } from "./vp9Config";
 import { trace } from "./trace";
 
 /** Ce que tout lecteur d'échantillons offre, quel que soit le conteneur. */
@@ -40,6 +41,7 @@ export async function openMediaFile(source: ByteSource, key?: string): Promise<M
   }
   const file = mp4 ? await parseMp4(source, key) : await parseMatroska(source, key);
   await completeParameterSets(source, file);
+  await completeVp9Config(source, file);
   return file;
 }
 
@@ -109,6 +111,43 @@ async function completeParameterSets(source: ByteSource, file: MatroskaFile): Pr
   }
 }
 
+/** Combien d'images regarder pour la cadence d'un VP9 dont le conteneur ne la dit pas. */
+const CADENCE_PICTURES = 12;
+
+/**
+ * Donne à une piste VP9 la description qu'un MP4 exige, lue dans sa première image clé — voir
+ * vp9Config.ts. Au même endroit que le `hvcC` vide, et pour la même raison : tout ce qui lit la piste
+ * ensuite, sans attendre, voit le même en-tête (`plannedMimeTypes` est synchrone). Rien n'est lu pour
+ * un autre codec, ni pour un MP4 dont le `vpcC` est complet.
+ */
+async function completeVp9Config(source: ByteSource, file: MatroskaFile): Promise<void> {
+  for (const track of file.tracks) {
+    if (track.type !== "video" || track.codecId !== "V_VP9" || isVp9Record(track.codecPrivate)) continue;
+    try {
+      const reader = createSampleReader(source, file, file.firstClusterOffset ?? file.segmentDataStart);
+      let key: Vp9KeyFrame | null = null;
+      const times: number[] = [];
+      for (let n = 0; n < PARAMETER_SET_SEARCH; n++) {
+        const sample = await reader.next();
+        if (!sample) break;
+        if (sample.trackNumber !== track.number) continue;
+        key ??= parseVp9KeyFrame(sample.data);
+        if (key) times.push(sample.timestampUs);
+        if (key && (track.defaultDurationNs || times.length >= CADENCE_PICTURES)) break;
+      }
+      const span = times.length > 1 ? times[times.length - 1] - times[0] : 0;
+      const cadence = track.defaultDurationNs ? 1e9 / track.defaultDurationNs : span > 0 ? ((times.length - 1) * 1e6) / span : 24;
+      const record = key && vp9Record(key, cadence, track.video?.colour, track.codecPrivate);
+      if (record) track.codecPrivate = record;
+      trace(record ? `VP9 : ${vp9CodecString(record)}, lu dans la première image clé` : `VP9 : ${key ? "aucun niveau pour cette taille" : "aucune image clé lisible"}`);
+    } catch (error) {
+      // Le réseau ne dit rien du fichier : tu ici, il deviendrait « vidéo non remultiplexable ».
+      if (isNetworkFailure(error) || isReadAbandoned(error) || isFileReplaced(error)) throw error;
+      trace(`VP9 : première image clé illisible (${error instanceof Error ? error.message : String(error)})`);
+    }
+  }
+}
+
 /**
  * Le conteneur de chaque fichier déjà ouvert, retenu comme son en-tête l'est.
  *
@@ -129,5 +168,26 @@ const REMEMBERED_CONTAINERS = 16;
  * son `mdat` n'y ont pas d'équivalent détectable.
  */
 export function createSampleReader(source: ByteSource, file: MatroskaFile, startOffset: number, options?: SampleReaderOptions): MediaSampleReader {
-  return file.mp4 ? new Mp4SampleReader(source, file, startOffset) : new SampleReader(source, file, startOffset, options);
+  if (file.mp4) return new Mp4SampleReader(source, file, startOffset);
+  const reader = new SampleReader(source, file, startOffset, options);
+  const listener = options?.unreadable === "throw" ? imageListeners.get(source) : undefined;
+  if (listener) {
+    const next = reader.next.bind(reader);
+    reader.next = async () => {
+      const sample = await next();
+      if (sample && listener.tracks.has(sample.trackNumber)) listener.push(sample);
+      return sample;
+    };
+  }
+  return reader;
 }
+
+/**
+ * Tend au passage les blocs des sous-titres en images de ce fichier : la lecture du film les a déjà sous les yeux, rien n'est lu de
+ * plus. Seul le lecteur principal est écouté, celui qui demande `unreadable: "throw"` ; les autres ne lisent qu'un bout de fichier,
+ * pour le son. Sans appel ici, les lecteurs sont ceux d'avant.
+ */
+export function listenToImageBlocks(source: ByteSource, tracks: ReadonlySet<number>, push: (sample: MediaSample) => void): void {
+  imageListeners.set(source, { tracks, push });
+}
+const imageListeners = new WeakMap<ByteSource, { tracks: ReadonlySet<number>; push: (sample: MediaSample) => void }>();

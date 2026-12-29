@@ -24,6 +24,8 @@ import {
 import { openAc3DtsDecoder } from "./truehd/truehdDecoder";
 import { noteLumenFacts } from "./lumenFacts";
 import { streamInfoHeader } from "./flacHeader";
+import { pcmBlocks } from "./pcmAudio";
+import { VORBIS_LEAD_S, vorbisOpener } from "./vorbisAudio";
 
 /** Combien de son par message au worker : un quart de seconde, comme le TrueHD (truehdAudio.ts). */
 const BATCH_S = 0.25;
@@ -88,6 +90,7 @@ export function codecNamesFor(codecId: string, codecPrivate: Uint8Array | null):
   if (codecId === "A_DTS" || codecId.startsWith("A_DTS/")) return { name: "dts", webCodecs: "dtsc" };
   if (codecId === "A_FLAC") return { name: "flac", webCodecs: "flac" };
   if (codecId === "A_OPUS") return { name: "opus", webCodecs: "opus" };
+  if (codecId === "A_VORBIS") return { name: "vorbis", webCodecs: "vorbis" };
   // MP3 : l'AudioDecoder du navigateur, comme mediabunny (une série VF, 19/11/2026).
   if (codecId === "A_MPEG/L3") return { name: "mp3", webCodecs: "mp3" };
   // PCM : une simple conversion d'octets, ici (`pcmOpener`), comme mediabunny la faisait en JavaScript.
@@ -110,6 +113,9 @@ function webCodecsOpener(config: AudioDecoderConfig) {
     let expectedFirst: number | null = null;
     let offset: number | null = null;
     let waiting: (() => void) | null = null;
+    // Le MP3 commence avant 0 (le retard de son encodeur), et le décodeur de WebKit sous Linux mélange alors les
+    // morceaux du son qu'il rend. Ses instants partent donc de 0 ; `offset` remet les vrais (29/12/2026).
+    let lift: number | null = config.codec === "mp3" ? null : 0;
     const decoder = new AudioDecoder({
       output: (data) => {
         // Une place se libère aussi quand une trame sort : un navigateur sans l'évènement `dequeue`
@@ -117,6 +123,8 @@ function webCodecsOpener(config: AudioDecoderConfig) {
         waiting?.();
         waiting = null;
         try {
+          // Une trame vide n'a pas de son, et Firefox lève à sa lecture.
+          if (data.numberOfFrames === 0) return;
           const ts = data.timestamp / 1e6;
           // Chromium ne respecte pas un instant de paquet négatif : on recale sur le premier envoyé.
           if (offset === null) offset = expectedFirst !== null ? expectedFirst - ts : 0;
@@ -143,7 +151,8 @@ function webCodecsOpener(config: AudioDecoderConfig) {
     return {
       decode: async (p: DemuxedAudioPacket) => {
         expectedFirst ??= p.timestamp;
-        decoder.decode(new EncodedAudioChunk({ type: "key", timestamp: Math.round(p.timestamp * 1e6), duration: Math.round(p.duration * 1e6), data: p.data }));
+        lift ??= Math.max(0, -p.timestamp);
+        decoder.decode(new EncodedAudioChunk({ type: "key", timestamp: Math.round((p.timestamp + lift) * 1e6), duration: Math.round(p.duration * 1e6), data: p.data }));
         // Pas plus de huit paquets en attente : le décodé sort au fil de la lecture, pas d'un bloc.
         while (decoder.decodeQueueSize > 8) await new Promise<void>((resolve) => (waiting = resolve));
       },
@@ -230,8 +239,9 @@ function stoppable<T>(inner: AsyncGenerator<T>, cancel: { stopped: boolean }): A
  * épisode de la bibliothèque en porte (19/11/2026).
  */
 function pcmOpener(codecId: string, bitDepth: number, channels: number, sampleRate: number) {
-  const big = codecId === "A_PCM/INT/BIG";
-  const float = codecId === "A_PCM/FLOAT/IEEE";
+  // « A_PCM/FLOAT/BIG » n'existe pas dans un Matroska : c'est le nom que mp4Demux.ts donne au flottant d'un MOV.
+  const big = codecId.endsWith("/BIG");
+  const float = codecId.startsWith("A_PCM/FLOAT/");
   const bytes = bitDepth / 8;
   if (![1, 2, 3, 4, 8].includes(bytes) || (float && bytes < 4)) throw new Error(`PCM ${bitDepth} bits hors de ce chemin`);
   const read = (view: DataView, at: number): number => {
@@ -304,18 +314,19 @@ export async function openOwnAudioTrack(source: ByteSource, file: MatroskaFile, 
   } else if (names.name === "flac") {
     opener = flacOpener(config);
     decoderName = "flac";
-  } else if (names.name === "opus" || names.name === "aac" || names.name === "mp3") {
+  } else if (names.name === "opus" || names.name === "aac" || names.name === "mp3" || names.name === "vorbis") {
     // Demandé au navigateur avant d'ouvrir, comme `canDecode` le faisait : un AAC refusé repart alors
     // vers le décodeur AAC en WebAssembly (softwareAudio.ts), au lieu d'échouer en pleine lecture.
     const Decoder = (globalThis as { AudioDecoder?: typeof AudioDecoder }).AudioDecoder;
     const answer = Decoder ? await Decoder.isConfigSupported(config).catch(() => null) : null;
     if (!answer?.supported) throw withCode("audio-conversion-failed", new Error(`le décodeur logiciel refuse ${names.name}`));
-    opener = webCodecsOpener(config);
+    opener = names.name === "vorbis" ? vorbisOpener(webCodecsOpener(config), sampleRate) : webCodecsOpener(config);
     decoderName = "navigateur";
   } else {
     throw withCode("audio-conversion-failed", new Error(`aucun décodeur pour ${names.name}`));
   }
   const stats = newAudioDemuxStats();
+  const lead = names.name === "vorbis" ? VORBIS_LEAD_S : 0;
   if (!decoderName.startsWith("ffmpeg-")) noteLumenFacts({ decoder: decoderName });
   return {
     format: { sampleRate, numberOfChannels },
@@ -323,12 +334,14 @@ export async function openOwnAudioTrack(source: ByteSource, file: MatroskaFile, 
       // Un saut ailleurs abandonne cette lecture par `return()` : levé tout de suite, pour que la
       // lecture des paquets cesse au tour suivant au lieu de chercher encore.
       const cancel = { stopped: false };
-      return stoppable(decodedFrom(audioPacketsFrom(source, file, trackNumber, fromSeconds, stats, cancel), opener, fromSeconds, sampleRate, cancel, numberOfChannels), cancel);
+      const read = audioPacketsFrom(source, file, trackNumber, fromSeconds - lead, stats, cancel);
+      const packets = names.name === "pcm" ? pcmBlocks(read, (numberOfChannels * (track.audio?.bitDepth ?? 16)) / 8, sampleRate) : read;
+      return stoppable(decodedFrom(packets, opener, fromSeconds, sampleRate, cancel, numberOfChannels), cancel);
     },
     stats,
     decoder: decoderName,
   };
 }
 
-/** Pour les tests : les ouvreurs qui ne passent ni par le worker ni par le navigateur. */
-export const __testing = { flacOpener, pcmOpener };
+/** Pour les tests : les ouvreurs qui ne passent pas par le worker. */
+export const __testing = { flacOpener, pcmOpener, webCodecsOpener };

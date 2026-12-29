@@ -23,7 +23,24 @@ export { errorCode, type ErrorCode } from "./engine/errorCode";
 // Un AAC à PCE copié tel quel que le navigateur refuse avant la première image : l'hôte le demande ici à
 // chaque panne d'ouverture (vrai une fois, le refus est gardé) et rouvre, la piste est alors décodée ;
 // à la première image, il dit que la copie a tenu. Sans ces deux appels, ce refus n'était qu'une panne.
-export { takePceCopyRefusal, notePceCopyWorked } from "./engine/aacPceProbe";
+// `takePceCopyRefusal` et `notePceCopyWorked` : les mêmes, sous leur nom d'avant 0.1.25.
+export { takeCopyRefusal, noteCopyWorked, takeCopyRefusal as takePceCopyRefusal, noteCopyWorked as notePceCopyWorked } from "./engine/copyRefusal";
+
+// --- les relais de l'application ----------------------------------------------------------------
+// La façon courte de brancher une version allégée et un autre lecteur (docs/RELAYS.md). Ce qui suit reste pour qui veut tout régler.
+export {
+  followLighter,
+  openWithRelay,
+  type FollowOptions,
+  type LighterAudio,
+  type LighterRequest,
+  type LighterStream,
+  type PlaybackFailure,
+  type PlaybackRelay,
+  type RelayedOptions,
+  type RelayedPlayback,
+  type TrackPick,
+} from "./relay";
 
 // --- changer de source quand le lien faiblit ---------------------------------------------------
 // Une lecture ouverte avec `fluid: true` peut passer, sans changer de lecteur, à une version allégée que
@@ -39,6 +56,11 @@ export { diagBegin, diagEnd, diagLinkMeasure } from "./engine/playbackDiagnosis"
 
 // --- sous-titres dans un fichier à part ----------------------------------------------------------
 export { ExternalSubtitleTrack, type ExternalSubtitleSource } from "./engine/externalSubtitles";
+
+// --- sous-titres en images (PGS des Blu-ray, VobSub des DVD) ---------------------------------------
+// Donné à l'ouverture (`imageSubtitles`), l'objet dessine la piste choisie par-dessus la vidéo ; les pistes sont dans
+// `RemuxPlayback.imageSubtitleTracks`, jamais dans `subtitleTracks`.
+export { ImageSubtitles, type ImageSubtitleMargins } from "./engine/imageSubtitles";
 
 // --- ce que le moteur dit de lui-même ------------------------------------------------------------
 // Le journal d'une ouverture (en mémoire, borné) et l'état du réseau vu par les requêtes du fichier.

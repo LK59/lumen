@@ -465,7 +465,7 @@ describe("AudioTranscoder", () => {
       expect((await outcome())?.error).toBeNull();
     });
 
-    it("un encodeur muet est toujours refusé en huit secondes, attente du fichier non comprise", async () => {
+    it("un encodeur muet est refusé en huit secondes, et un seul autre plan est tenté derrière lui", async () => {
       // Il garde sa file pleine et ne rend rien : l'amorçage attend l'encodeur, pas le fichier.
       const Base = fakeEncoderClass();
       vi.stubGlobal(
@@ -479,7 +479,8 @@ describe("AudioTranscoder", () => {
       samples.mockImplementation(() => decoded(1e9));
       const result = await outcome();
       expect(result?.error).toMatch(/n'a pas répondu en 8 s/);
-      expect(result?.ms).toBeLessThan(9_000);
+      expect(result?.ms).toBeGreaterThanOrEqual(16_000);
+      expect(result?.ms).toBeLessThan(17_000);
     });
 
     it("un décodeur qui ne rend jamais rien finit par être refusé, sous son propre nom", async () => {

@@ -82,8 +82,8 @@ writeFileSync(
     {
       name: "@lk59/lumen-core",
       version,
-      description: "Lumen playback engine: plays MKV and MP4 files as they are in the browser, remuxing to Media Source and decoding TrueHD, DTS and AC-3 in WebAssembly",
-      keywords: ["video", "player", "mkv", "matroska", "mse", "media-source", "remux", "hevc", "dolby-vision", "truehd", "dts", "ac3", "webassembly", "webcodecs", "jellyfin"],
+      description: "Lumen playback engine: plays MKV, WebM, MP4 and MOV files as they are in the browser, remuxing to Media Source and decoding TrueHD, DTS and AC-3 in WebAssembly",
+      keywords: ["video", "player", "mkv", "matroska", "webm", "mp4", "mse", "media-source", "remux", "hevc", "vp9", "dolby-vision", "truehd", "dts", "ac3", "webassembly", "webcodecs", "jellyfin"],
       license: "MPL-2.0",
       homepage: "https://laterna.fr/en/lumen/",
       repository: { type: "git", url: "git+https://github.com/LK59/lumen.git", directory: "lumen-core" },

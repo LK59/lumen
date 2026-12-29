@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { simultaneousText, stripSubtitleMarkup, subtitlePlacement, subtitleText } from "@lumen/engine/subtitleMarkup";
+import { simultaneousText, stripSubtitleMarkup, subtitlePlacement, subtitleText, TEXT_SUBTITLE_CODECS } from "@lumen/engine/subtitleMarkup";
 
 /**
  * 22/09/2026 : un sous-titre forcé d'une série, piste SubRip, s'affichait « {\an8}Madeleine
@@ -81,5 +81,19 @@ describe("subtitleText, dessins ASS (24/12/2026)", () => {
   });
   it("ne touche pas au SubRip", () => {
     expect(subtitleText("{\\p1}m 0 0", "S_TEXT/UTF8")).toBe("m 0 0");
+  });
+});
+
+describe("WebVTT rangé dans un WebM ou un Matroska", () => {
+  it("retire l'identifiant et les réglages que `D_WEBVTT` met devant la réplique", () => {
+    expect(subtitleText("\n\nBonjour &amp; <i>salut</i>", "D_WEBVTT/SUBTITLES")).toBe("Bonjour & salut");
+    expect(subtitleText("12\r\nline:0\r\nUn\r\nDeux", "D_WEBVTT/CAPTIONS")).toBe("Un\nDeux");
+    expect(subtitleText("12\nline:0", "D_WEBVTT/SUBTITLES")).toBe("");
+  });
+  it("garde toutes les lignes de `S_TEXT/WEBVTT`, qui ne contient que la réplique", () => {
+    expect(subtitleText("<v Ana>Un\nDeux\n5 &lt; 10", "S_TEXT/WEBVTT")).toBe("Un\nDeux\n5 < 10");
+  });
+  it("ne propose ni les descriptions ni les métadonnées", () => {
+    expect(["S_TEXT/WEBVTT", "D_WEBVTT/SUBTITLES", "D_WEBVTT/CAPTIONS", "D_WEBVTT/DESCRIPTIONS", "D_WEBVTT/METADATA"].map((c) => TEXT_SUBTITLE_CODECS.has(c))).toEqual([true, true, true, false, false]);
   });
 });

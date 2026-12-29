@@ -8,8 +8,9 @@
 Lumen is the playback engine of [Laterna](https://github.com/LK59/laterna), plugged into the Jellyfin web client.
 How the engine is built is told on [laterna.fr](https://laterna.fr/en/lumen/).
 
-**Building your own player?** The engine does not need Jellyfin: [try it in your browser](https://laterna.fr/en/lumen/demo/) with
-a file of yours, then [`npm install @lk59/lumen-core`](#use-the-engine-in-your-own-application).
+**Building your own player?** The engine needs neither Jellyfin nor any other media server:
+[try it in your browser](https://laterna.fr/en/lumen/demo/) with a file of yours, then see
+[who does what](#use-the-engine-in-your-own-application) between the engine, your application and your server.
 
 Most libraries are MKV, and most browsers do not take Matroska in a `<video>` element. So when the Jellyfin web
 client plays such a file, the server runs ffmpeg to repackage it, even when the browser could decode the video as
@@ -20,7 +21,7 @@ Lumen does both in the browser:
 
 - **Remuxing.** The server sends the file as it is, by byte ranges, and the browser repackages it on the fly for
   its own `<video>` element. The video stays exactly as it is in the file.
-- **Audio transcoding.** Audio the browser cannot play is decoded in the browser and re-encoded with the
+- **Audio transcoding.** Audio the browser cannot play from this stream is decoded in the browser and re-encoded with the
   browser's own encoder, to AAC or Opus.
 
 For these files the server only serves bytes:
@@ -74,7 +75,7 @@ your own library and devices.
 ## A complete engine, light on the client
 
 Lumen handles the whole chain that feeds the `<video>` element. It reads the file by byte ranges, demuxes
-Matroska and MP4, writes fragmented MP4, manages the Media Source buffers (seeks, buffer limits per browser,
+Matroska (WebM included) and MP4, writes fragmented MP4, manages the Media Source buffers (seeks, buffer limits per browser,
 recovery after a decode error) and runs its own audio pipeline. That is about 20,000 lines of TypeScript with a
 test suite of the same size. The [engine reference](lumen-core/docs/ENGINE.md) describes each part, with the
 measurement behind each rule.
@@ -92,7 +93,7 @@ On the viewer's device it stays light:
 - **The CPU work is the audio, and only when needed.** Copying samples costs next to nothing. When an audio
   track has to be transcoded, the FFmpeg decoders run in a worker, off the page's main thread, and the encoding
   is done by the browser's own encoder.
-- **The download is small.** The browser loads about 490 KB of script before the first playback. The audio
+- **The download is small.** The browser loads about 670 KB of script before the first playback (190 KB compressed). The audio
   decoders are separate files of 0.5 to 1 MB each. The TrueHD and AC-3/DTS ones are downloaded ahead, while the
   page is idle (not in data-saver mode), the AAC one only when a file needs it. The whole plugin archive is 1.3 MB.
 
@@ -101,10 +102,10 @@ On the viewer's device it stays light:
 1. The web client asks Lumen whether it can play the file. Lumen opens it over HTTP range requests, reads the
    container header and index, and checks each track against what this browser can decode.
 2. If it can, the server is asked for the raw file, and starts no ffmpeg for the video or the audio.
-3. Lumen reads the Matroska or MP4 container and rewrites the samples into fragmented MP4, fed to the
+3. Lumen reads the Matroska, WebM, MP4 or MOV container and rewrites the samples into fragmented MP4, fed to the
    `<video>` element through Media Source Extensions. Video samples are copied byte for byte.
-4. Audio the browser can play is copied too. Audio it cannot play is decoded by FFmpeg decoders compiled to
-   WebAssembly, in a worker, then re-encoded to AAC or Opus with the browser's own `AudioEncoder`.
+4. Audio the browser can play is copied too. Audio it cannot play is decoded, by FFmpeg decoders compiled to
+   WebAssembly in a worker, or by the browser's own decoder for MP3 and Vorbis, then re-encoded to AAC or Opus with the browser's own `AudioEncoder`.
 5. A seek reads the container index and fetches the bytes at the target.
 
 If Lumen cannot play the file, the web client negotiates with the server as usual and its regular player takes
@@ -140,11 +141,11 @@ audio. The video is always decoded by the browser.
 
 | | Played through Lumen | Handed back to the regular player |
 |---|---|---|
-| Containers | Matroska (MKV), MP4 | fragmented MP4, everything else (AVI, MPEG-TS, DVD and Blu-ray folders, ISO), live TV |
-| Video, if the browser decodes it | H.264, HEVC 8-bit and 10-bit, AV1 | VP8, VP9, MPEG-2, MPEG-4 ASP, VC-1 |
+| Containers | Matroska (MKV), WebM, MP4, MOV | fragmented MP4, everything else (AVI, MPEG-TS, DVD and Blu-ray folders, ISO), live TV |
+| Video, if the browser decodes it | H.264, HEVC 8-bit and 10-bit, AV1, VP9 (profile 0, and profile 2 in 10-bit) | VP8, MPEG-2, MPEG-4 ASP, VC-1 |
 | HDR | HDR10. Dolby Vision over HEVC: as Dolby Vision where the browser accepts it, otherwise on its HDR10 base layer | Dolby Vision without a base layer (profile 5), where the browser does not accept Dolby Vision |
-| Audio copied as it is | AAC, Opus, FLAC, AC-3 and E-AC-3, each where the browser accepts it | |
-| Audio decoded in the browser, then re-encoded | TrueHD and MLP, DTS and DTS-HD, and AC-3, E-AC-3 or FLAC where the browser does not accept them | MP2, MP3, Vorbis, PCM |
+| Audio copied as it is | AAC, Opus, FLAC, AC-3 and E-AC-3, each where the browser accepts it. In Safari, Opus is decoded and re-encoded in mono and stereo | Opus beyond stereo, in Safari |
+| Audio decoded in the browser, then re-encoded | TrueHD and MLP, DTS and DTS-HD, and AC-3, E-AC-3 or FLAC where the browser does not accept them. PCM in mono, stereo, 5.1 and 7.1. Where the browser decodes them: MP3, and Vorbis in mono and stereo (3.0 and 5.1 too, except in Safari) | MP2, PCM in other layouts |
 
 What happens to a given file depends on the browser, and Lumen asks the browser rather than assuming. Safari
 plays AC-3, E-AC-3 and HEVC natively, so Lumen copies those as they are. Chrome does not play the Dolby audio
@@ -164,6 +165,10 @@ Details:
   [Channel order](lumen-core/docs/ENGINE.md#channel-order-who-converts-measured).
 - **Audio that starts well after the picture** is padded with silence, so playback starts on the first frame
   ([details](lumen-core/docs/ENGINE.md#sound-that-starts-after-the-picture)).
+- **PCM in a MOV or an MP4** plays in 5.1 or 7.1 only if the file states the order of its channels.
+- **A WebM recorded without an index**, as browsers record them, plays from the start, without seeking.
+- **Sound the browser refuses after accepting it.** If its encoder fails, Lumen tries the next one it offers. If it refuses a
+  Dolby or FLAC track copied as it is, Lumen reopens the file and decodes that track.
 - **Changing the audio track** reopens the stream on the new track at the current position.
 - **Subtitles** are the web client's own. As usual, the server extracts an embedded track when you select one.
   Text subtitles are aligned with the picture; ASS and image subtitles (PGS) are drawn by the web client's own
@@ -248,8 +253,21 @@ messages are in English; a reason for declining a file comes with a stable code,
 
 ## Use the engine in your own application
 
-The Lumen playback engine, `lumen-core`, knows nothing about Jellyfin: a URL that honours `Range` in, a playing `<video>`
-out. It is on npm as [`@lk59/lumen-core`](https://www.npmjs.com/package/@lk59/lumen-core), under MPL-2.0:
+The Lumen playback engine, `lumen-core`, knows nothing about Jellyfin and needs no media server: a URL that honours `Range` in,
+a playing `<video>` out. Two things stay outside it. A lighter version for slow connections needs a server that encodes, and
+moving to another player belongs to your application. Both plug in through one small object, a
+[relay](lumen-core/docs/RELAYS.md), with an example server in Node and ffmpeg.
+
+| | The engine | Your application | Your server |
+|---|---|---|---|
+| **Playing the file** | Reads it by byte ranges, from a URL or from a local file. Copies the picture, copies the sound or converts it | Gives the address, draws the controls | Serves the file and honours `Range` |
+| **Tracks** | Lists and changes audio tracks, 5.1 and 7.1 included | The menu | |
+| **Subtitles** | Reads the text ones, in the file or beside it. Draws the image ones (PGS, VobSub) when you ask for them | Draws the lines of text, and the menu | |
+| **Position** | Seeks that land on the requested second | Remembers where to resume | |
+| **Slow connection** (optional) | Measures the link, decides when, joins a lighter version in the same `<video>`, comes back to the file | Passes the request on: `lighter` | Encodes that version |
+| **A file it declines, or a failure** | Says why with a stable code, where, and on which tracks | Reopens, or opens its other player: `fallback` | Whatever that player needs |
+
+It is on npm as [`@lk59/lumen-core`](https://www.npmjs.com/package/@lk59/lumen-core), under MPL-2.0:
 
 ```sh
 npm install @lk59/lumen-core

@@ -5,9 +5,9 @@
     <RootNamespace>Lumen.Jellyfin</RootNamespace>
     <AssemblyName>Lumen</AssemblyName>
     <!-- Quatre nombres : Jellyfin compare les versions de plugin ainsi, et nomme le dossier d'après elles. -->
-    <Version>0.1.24.0</Version>
+    <Version>0.1.25.0</Version>
     <!-- Ce que cette version change, en une ligne : repris dans le manifeste du dépôt de plugins. -->
-    <PackageReleaseNotes>When Lumen declines a file, the browser console and the playback log now say why in plain English, with a stable code. Playback itself does not change.</PackageReleaseNotes>
+    <PackageReleaseNotes>More files play in the browser instead of going back to the server: WebM and VP9 video, and MP3, PCM and Vorbis sound, wherever the browser supports them. WebVTT subtitles inside a file are read too. If a browser fails to convert or accept a sound track, Lumen now tries another way before giving up.</PackageReleaseNotes>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

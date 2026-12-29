@@ -2,7 +2,7 @@ import { avcCodecString, hevcCodecString } from "./codecConfig";
 import { initSegment, mediaSegment, type MuxSample, type MuxTrackInfo } from "./mp4Muxer";
 
 /**
- * Les morceaux HLS fMP4 de Jellyfin, lus pour être donnés à une MediaSource de la page. Jellyfin mêle image et son dans chaque segment ; ici chaque piste est relue échantillon par
+ * Les morceaux HLS fMP4 du serveur, lus pour être donnés à une MediaSource de la page. Le serveur mêle image et son dans chaque segment ; ici chaque piste est relue échantillon par
  * échantillon et réécrite par le muxeur du dépôt, seule dans ses morceaux : on peut alors changer l'image sans toucher
  * au son, et décaler les instants sans dépendre de `timestampOffset` ni de la façon dont chaque moteur lit une liste
  * d'édition (`elst`). Les octets des images et du son ne sont jamais modifiés.

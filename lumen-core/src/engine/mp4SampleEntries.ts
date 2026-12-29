@@ -12,6 +12,7 @@
 import { withCode } from "./errorCode";
 import type { MatroskaTrack, TrackColour } from "./matroska";
 import { box, concat, fourcc, fullBox, u16, u32, u8, zeros } from "./mp4Boxes";
+import { isVp9Record } from "./vp9Config";
 
 /** Reads big-endian bit fields, which is how every audio bitstream header is defined. */
 class BitReader {
@@ -198,6 +199,10 @@ export function videoSampleEntry(
       // The easiest of the three: Matroska keeps an AV1 track's configuration as the very box an
       // MP4 wants, so it is carried across untouched rather than parsed and rebuilt.
       return visualSampleEntry("av01", width, height, concat(box("av1C", codecPrivate), described));
+    case "V_VP9":
+      // Un `vpcC` complet ou rien : le CodecPrivate d'un Matroska n'en est pas un (vp9Config.ts).
+      if (isVp9Record(codecPrivate)) return visualSampleEntry("vp09", width, height, concat(box("vpcC", codecPrivate), described));
+    // falls through
     default:
       throw withCode("video-unsupported", new Error(`Codec vidéo non remultiplexable : ${codecId}`));
   }

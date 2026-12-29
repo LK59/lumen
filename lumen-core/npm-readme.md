@@ -1,30 +1,32 @@
 # Lumen playback engine
 
-`lumen-core` plays MKV and MP4 files **as they are** in the browser. It reads the file by byte ranges, remuxes it into
-fragmented MP4 for the page's own `<video>` element, and decodes the audio the browser cannot play (TrueHD, DTS, AC-3,
-E-AC-3, FLAC) in WebAssembly. The video is never re-encoded, and the server only sends bytes.
+`lumen-core` plays MKV, WebM, MP4 and MOV files **as they are** in the browser. It reads the file by byte ranges, remuxes it into
+fragmented MP4 for the page's own `<video>` element, and decodes the audio the browser cannot play from there (TrueHD, DTS,
+AC-3, E-AC-3 and FLAC in WebAssembly). The video is never re-encoded, and the server only sends bytes.
 
 It is the engine of [Laterna for Jellyfin](https://github.com/LK59/laterna) and of the
-[Lumen for Jellyfin](https://github.com/LK59/lumen) plugin. It needs neither of them, nor Jellyfin.
+[Lumen for Jellyfin](https://github.com/LK59/lumen) plugin. It needs neither of them, nor any media server.
 
 **[Try it in your browser](https://laterna.fr/en/lumen/demo/)** with a film of yours: the file stays on your device.
 
-## What it handles, and what stays yours
+## Who does what
 
-| Lumen | Your application |
-|---|---|
-| Reading MKV and MP4 by byte ranges, from a URL or from a local file | The controls and the menus |
-| Seeks that land on the requested second | The position to resume from |
-| Listing and changing audio tracks, 5.1 and 7.1 included | Reopening after a loss ([ready to copy](https://github.com/LK59/lumen/blob/main/lumen-core/examples/player.ts)) |
-| Text subtitles, in the file (SRT, and ASS as plain text) or beside it | Drawing the lines; image subtitles (PGS, VobSub) |
-| HDR10 and Dolby Vision, where the browser accepts them | Another player for the files it declines |
-| Buffers sized for each browser, iPhone included | |
-| Network cuts, damaged files, and an optional lighter version on slow links | |
+| | The engine | Your application | Your server |
+|---|---|---|---|
+| **Playing the file** | Reads it by byte ranges, from a URL or from a local file. Copies the picture, copies the sound or converts it | Gives the address, draws the controls | Serves the file and honours `Range` |
+| **Tracks** | Lists and changes audio tracks, 5.1 and 7.1 included | The menu | |
+| **Subtitles** | Reads the text ones, in the file or beside it. Draws the image ones (PGS, VobSub) when you ask for them | Draws the lines of text, and the menu | |
+| **Position** | Seeks that land on the requested second | Remembers where to resume | |
+| **Slow connection** (optional) | Measures the link, decides when, joins a lighter version in the same `<video>`, comes back to the file | Passes the request on: `lighter` | Encodes that version |
+| **A file it declines, or a failure** | Says why with a stable code, where, and on which tracks | Reopens, or opens its other player: `fallback` | Whatever that player needs |
+
+Tuning the buffers for each browser, iPhone included, waiting out network cuts and reading damaged files are the engine's work too.
+Your side of it is [ready to copy](https://github.com/LK59/lumen/blob/main/lumen-core/examples/player.ts).
 
 It is used every day: from September to December 2026 it played nearly 1,300 films and episodes in Laterna, more than 890 hours,
 on about 50 devices in Safari, Chrome, Firefox and Edge.
 
-The first playback loads about 490 KB of script. The decoders are separate, 0.5 to 1 MB each, and load only when a file needs
+The first playback loads about 670 KB of script (190 KB compressed). The decoders are separate, 0.5 to 1 MB each, and load only when a file needs
 them (or ahead, if you call `warmPlayerDecoders`).
 
 ## Five-minute guide
@@ -73,7 +75,10 @@ A file picked by the viewer plays the same way: pass `streamUrl: URL.createObjec
 **5. Take the complete host.** [`examples/player.ts`](https://github.com/LK59/lumen/blob/main/lumen-core/examples/player.ts),
 also in this package, reopens after a loss, tells a refused file from a lost network, and changes audio track. Copy it.
 
-A lighter version for slow connections exists too. It is an option, off by default, and needs a server that encodes:
+**6. Plug in your server and your other player.** `openWithRelay` opens a file with two functions of yours, both optional:
+`fallback` receives what the engine declines (code, position, tracks), and `lighter` returns the address of a lighter version
+when the connection is too slow for the file. Any server that encodes will do; an example with Node and ffmpeg is provided.
+See [Relays](https://github.com/LK59/lumen/blob/main/lumen-core/docs/RELAYS.md) and
 [`examples/slow-connection.ts`](https://github.com/LK59/lumen/blob/main/lumen-core/examples/slow-connection.ts).
 
 ## Bundlers
@@ -86,12 +91,24 @@ With a Content Security Policy, decoding audio needs `worker-src blob:` and `scr
 
 ## What it plays
 
-The browser decodes the video, so the browser decides: H.264, HEVC and AV1 where it accepts them, HDR10 and Dolby Vision
-included. Anything else is refused with a reason, before playback starts, for your other player to take over: AVI, MPEG-TS and
-fragmented MP4 files, VP9 and MPEG-2 video, MP3, MP2, Vorbis and PCM sound. The message
-is in French: keep it for your logs, and decide on its code. The
-[full table](https://github.com/LK59/lumen#what-it-can-play) and the
-[engine reference](https://github.com/LK59/lumen/blob/main/lumen-core/docs/ENGINE.md) have the details.
+The browser decodes the video, so the browser decides: each line below holds on the browsers that play it.
+
+| | Played | Declined |
+|---|---|---|
+| Containers | MKV, WebM, MP4, MOV | AVI, MPEG-TS, fragmented MP4 |
+| Video, copied | H.264, HEVC 8 and 10-bit, AV1, VP9 (profile 0, and profile 2 in 10-bit); HDR10 and Dolby Vision | VP8, MPEG-2, MPEG-4 ASP, VC-1 |
+| Sound, copied | AAC, Opus (in Safari: decoded, in mono and stereo), FLAC, AC-3, E-AC-3 | Opus beyond stereo, in Safari |
+| Sound, decoded then re-encoded | TrueHD, MLP, DTS, DTS-HD; AC-3, E-AC-3 and FLAC elsewhere; MP3; PCM in mono, stereo, 5.1 and 7.1; Vorbis in mono and stereo (3.0 and 5.1 too, except in Safari) | MP2, PCM in other layouts |
+| Text subtitles | SRT, ASS/SSA without their styling, mov_text, WebVTT in a WebM or an MKV | |
+| Image subtitles, in MKV | PGS (Blu-ray), VobSub (DVD), with the `imageSubtitles` option | DVB |
+
+- PCM in a MOV or an MP4: 5.1 and 7.1 only if the file states the order of its channels.
+- A WebM recorded without an index, as `MediaRecorder` writes them, plays from the start, without seeking.
+- A file is declined with a reason, before playback starts, for your other player to take over. The message is in French: keep it
+  for your logs, and decide on its code.
+
+More in the [full table](https://github.com/LK59/lumen#what-it-can-play) and the
+[engine reference](https://github.com/LK59/lumen/blob/main/lumen-core/docs/ENGINE.md).
 
 ## Error codes
 
@@ -100,7 +117,7 @@ new ones may be added, so keep a default case.
 
 | Code | What happened | What a host usually does |
 |---|---|---|
-| `container-unsupported`, `container-invalid`, `no-video` | Not an MKV or MP4 this engine reads, a damaged one, or no picture in it | Other player |
+| `container-unsupported`, `container-invalid`, `no-video` | Not an MKV, WebM, MP4 or MOV this engine reads, a damaged one, or no picture in it | Other player |
 | `video-unsupported`, `dolby-vision-unsupported` | This browser does not play this video | Other player |
 | `audio-unsupported` | This track can be neither copied nor converted here | Another track, or other player |
 | `audio-encoder-missing` | The sound must be converted and the browser has no encoder, often because the page is not on `https:` | Other player |
@@ -119,11 +136,11 @@ new ones may be added, so keep a default case.
 
 ## Versions
 
-The package follows the plugin: `lumen-core` 0.1.24 is the engine of Lumen 0.1.24.0. The contract is what the package
+The package follows the plugin: `lumen-core` 0.1.25 is the engine of Lumen 0.1.25.0. The contract is what the package
 exports, nothing else.
 
-- The **third** number changes for fixes and additions: `^0.1.24` receives them.
-- The **second** number changes when code that worked has to be edited: `^0.1.24` does not receive it.
+- The **third** number changes for fixes and additions: `^0.1.25` receives them.
+- The **second** number changes when code that worked has to be edited: `^0.1.25` does not receive it.
 - Each version says what a host can notice in the
   [notes for integrators](https://github.com/LK59/lumen/blob/main/lumen-core/docs/INTEGRATORS.md).
 

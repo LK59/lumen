@@ -22,6 +22,7 @@ import { withCode, type ErrorCode } from "./errorCode";
 import type { ByteSource } from "./byteSource";
 import type { CuePoint, MatroskaFile, MatroskaTrack, MediaSample, TrackColour } from "./matroska";
 import { trace } from "./trace";
+import { mp4Pcm, pcmChunkTable, type Mp4Pcm } from "./pcmAudio";
 import { rememberedHeaders } from "./rememberedHeaders";
 import { MAX_SAMPLE_BYTES, oversizedMp4SampleMessage } from "./sampleBounds";
 
@@ -348,6 +349,8 @@ interface SampleEntryDescription {
   dolbyVision?: MatroskaTrack["dolbyVision"];
   /** Une image fixe — une pochette rangée comme une piste —, jamais le film. */
   still?: boolean;
+  /** Du PCM lisible : sa table se lit par blocs, une trame valant ici un échantillon (`pcmChunkTable`). */
+  pcm?: Mp4Pcm;
   /** Du texte QuickTime (chapitres), pas des sous-titres. */
   chapters?: boolean;
 }
@@ -423,8 +426,8 @@ function describeVisual(bytes: Uint8Array, entry: Box): SampleEntryDescription {
     case "av01":
       return { codecId: "V_AV1", codecPrivate: payload("av1C"), video };
     case "vp09":
-      // vpcC n'est pas le CodecPrivate d'un Matroska, et le VP9 porte tout en bande.
-      return { codecId: "V_VP9", codecPrivate: null, video };
+      // Absent ou sans niveau, il est refait depuis la première image clé (`completeVp9Config`).
+      return { codecId: "V_VP9", codecPrivate: payload("vpcC"), video };
     case "vp08":
       return { codecId: "V_VP8", codecPrivate: null, video };
     case "mp4v": {
@@ -517,7 +520,7 @@ function describeAudio(bytes: Uint8Array, entry: Box): SampleEntryDescription {
     case ".mp3":
       return { codecId: "A_MPEG/L3", codecPrivate: null, audio };
     default:
-      return { codecId: `A_MP4/${type.trim()}`, codecPrivate: null, audio };
+      return { codecId: `A_MP4/${type.trim()}`, codecPrivate: null, audio, pcm: mp4Pcm(bytes, entry, boxes, audio) ?? undefined };
   }
 }
 
@@ -815,7 +818,15 @@ function readTrak(bytes: Uint8Array, trak: Box, movieTimescale: number, budget: 
 
   // Rien à lire pour ce qu'on ne lira jamais : pochettes, chapitres, pistes de données.
   const indexed = track.type !== "other" && !described.chapters;
-  const index = indexed ? sampleTable(bytes, stbl, number, timescale, shiftTicks, track.codecId === "S_TEXT/UTF8", budget) : null;
+  const pcm = described.pcm;
+  const pieces = pcm ? pcmChunkTable(bytes, children(bytes, stbl.body, stbl.end), pcm, timescale, shiftTicks, (n) => reserveSamples(budget, n)) : null;
+  if (pcm && pieces) {
+    track.codecId = pcm.codecId;
+    track.audio = pcm.audio;
+  }
+  const index: Mp4TrackIndex | null = pieces
+    ? { number, ...pieces, ctsUs: null, sync: null, timedText: false }
+    : indexed ? sampleTable(bytes, stbl, number, timescale, shiftTicks, track.codecId === "S_TEXT/UTF8", budget) : null;
   const sampleCount = index?.sizes.length ?? 0;
   if (index && sampleCount > 1) {
     const d = index.dtsUs[1] - index.dtsUs[0];

@@ -60,7 +60,7 @@ flowchart TB
     MP4 --> SR
 
     SR --> RX["Remuxer: remuxer.ts<br/>segments cut on random access points<br/>text subtitle lines collected for every track"]
-    RX --> VID["Video: samples copied<br/>H.264 · HEVC · AV1 · HDR · Dolby Vision"]
+    RX --> VID["Video: samples copied<br/>H.264 · HEVC · AV1 · VP9 · HDR · Dolby Vision"]
     RX --> AQ{"Audio: deliveredAudio<br/>can it cross MediaSource as-is?"}
     AQ -->|"yes"| ACP["Copied bit for bit"]
     AQ -->|"no"| SWA["softwareAudio.ts: SoftwareAudioTrack<br/>decoded in the tab, see Audio"]
@@ -222,10 +222,12 @@ The test page sets `requestHeaders` only, when a token is given.
 | `PlayerTrack`, `PlayerWarning`, `DialogueMode`, `TrackPreferences` | Types: a track as a menu sees it, a warning as a code and not a sentence (`noIndexSeek`, `noIndexAudio`, `audioTrackRefused`; the host says it in the viewer's language), the dialogue enhancement mode (`"off"`, `"on"`, `"strong"`), the account's track preferences. See [Track selection](#track-selection). |
 | `NetworkUnavailable`, `SessionEnded` | The two errors that say nothing about the file. See below. |
 | `errorCode(error)`, `ErrorCode` | The stable code of any error the engine rejects with. See [Error codes](#error-codes). |
-| `takePceCopyRefusal(message?)`, `notePceCopyWorked()` | The host's side of one audio rule: an AAC track copied as it is that the browser refuses before the first picture is reopened once, decoded. See [Audio](#audio). |
+| `takeCopyRefusal(message?)`, `noteCopyWorked()` | The host's side of one audio rule: a track copied as it is (AAC with a PCE, AC-3, E-AC-3, FLAC) that the browser refuses before the first picture is reopened once, decoded. See [Audio](#audio). `takePceCopyRefusal` and `notePceCopyWorked`, their names before 0.1.25, still work. |
 | `ExternalSubtitleTrack`, `ExternalSubtitleSource` | Subtitles in a file beside the film. See [Subtitles in the engine](#subtitles-in-the-engine). |
+| `ImageSubtitles`, `ImageSubtitleMargins` | Draws the PGS and VobSub tracks of the file. See [Image subtitles](#image-subtitles). |
 | `traceText()`, `traceRecent()`, `traceElapsed()` | The journal of an opening, in memory and bounded: every question put to the browser and its answer. |
 | `subscribeNetworkTrouble(listener)`, `networkUnstable()` | The state of the network as the file's requests see it: a range is being retried, or the browser says it is offline. A notification only, so that a frozen picture during retries is not mistaken for slowness. |
+| `openWithRelay`, `followLighter`, `PlaybackRelay` | Optional (`src/relay.ts`). An opening that hands over once, with the code, the position and the tracks, and a lighter version from one function of the host instead of a whole `FluidHost`. A layer over `probePlaybackPath` and `FluidSwitch`: it decides nothing itself. See [`RELAYS.md`](RELAYS.md). |
 | `FluidSwitch`, `lighterMaxWidth`, `diagBegin` / `diagEnd` / `diagLinkMeasure` | Optional, for a playback opened with `fluid: true`. See [Changing the source while the film plays](#changing-the-source-while-the-film-plays). The host opens a measuring session with `diagBegin`: without one the link is never measured. |
 | `warmPlayerDecoders()` | Optional. Downloads ahead of any film, without running them, the WebAssembly decoders a first film would otherwise wait for (libFLAC, and the FFmpeg modules for AC-3/E-AC3/DTS and TrueHD with their worker, about 720 KB gzipped). Not in data-saver mode. A failure costs nothing: playback loads them itself. |
 | `scheduleHeaderWarmup(file, delayMs?)` | Optional. Reads a file's header and index before anyone asks to play it. See below. |
@@ -301,7 +303,7 @@ The code says what happened; `kind` and `facts` keep saying what they said.
 
 | Code | What happened | What a host usually does |
 |---|---|---|
-| `container-unsupported`, `container-invalid`, `no-video` | Not an MKV or MP4 this engine reads, a damaged one, or no picture in it | Other player |
+| `container-unsupported`, `container-invalid`, `no-video` | Not an MKV, WebM, MP4 or MOV this engine reads, a damaged one, or no picture in it | Other player |
 | `video-unsupported`, `dolby-vision-unsupported` | This browser does not play this video | Other player |
 | `audio-unsupported` | This track can be neither copied nor converted here | Another track, or other player |
 | `audio-encoder-missing` | The sound must be converted and the browser has no encoder, often because the page is not on `https:` | Other player |
@@ -434,9 +436,13 @@ of its own that knew nothing about tracks or subtitles.
 
 `openMediaFile` reads the first 12 bytes; a first box of type `ftyp`, `moov`, `mdat`, `free`, `skip`,
 `wide`, `pnot` or `styp` means ISO BMFF (`isIsoBaseMedia`; an old QuickTime file may start with `wide` or
-`mdat` and no `ftyp`). Anything else is parsed as Matroska. It is never decided on what the server calls
-the file: Jellyfin names a container after the ffmpeg demuxer that reads it, so an ordinary MP4 comes back
-as `mov,mp4,m4a,3gp,3g2,mj2`.
+`mdat` and no `ftyp`). Anything else is parsed as Matroska, WebM included (a subset of it).
+It is never decided on what the server calls the file: Jellyfin names a container after the ffmpeg demuxer
+that reads it, so an ordinary MP4 comes back as `mov,mp4,m4a,3gp,3g2,mj2`.
+
+**A recorded WebM** (`MediaRecorder`, `ffmpeg -live 1`) has clusters and a segment of unknown size, no duration and no
+`Cues`. It plays from its start, but a seek is refused with the `noIndexSeek` warning, as in any file without an index, and
+the element's duration is only what has been loaded so far. `ffmpeg -i in.webm -c copy out.webm` writes both.
 
 The answer is remembered per file, like its header (the last 16 files). Recognising an MP4 reads the first
 bytes of the file, and after a seek far into the film those bytes are no longer in the cache: a track
@@ -459,8 +465,8 @@ track, asks the browser what it would produce for each audio track that has to b
 audio track to open on (see [Track selection](#track-selection)), and calls `choosePlaybackPath`. Inside
 it, the questions are ordered so that nothing is paid for before knowing it will be used:
 
-1. **Can the video be described in an MP4?** HEVC, AVC and AV1 with a readable configuration record, and
-   nothing else.
+1. **Can the video be described in an MP4?** HEVC, AVC and AV1 with a readable configuration record, VP9
+   with a readable first keyframe (`vp9Config.ts`), and nothing else.
 2. **Can the audio be carried at all,** copied or re-encoded? Two distinct refusals so that the log says
    which: a track nothing can decode (MP2: six episodes of one series, found by a library sweep on
    24/09/2026, which no browser announces to WebCodecs), and a decodable track that cannot cross
@@ -498,8 +504,8 @@ canvas path. The reasons, exactly as the code writes them:
 | `<reason>` | Meaning |
 |---|---|
 | `vidéo <codecId> non remultiplexable` | The video codec has no MP4 description here (MPEG-4 ASP, VC-1, MPEG-2…), or its configuration record is missing or unreadable. |
-| `audio <codecId> : aucun décodeur, ni ici ni dans le navigateur` | Nothing can decode this track, here or in the browser (MP2). |
-| `audio <codecId> non remultiplexable` | A decodable track that can be neither copied into a MediaSource on this browser nor re-encoded by this engine. |
+| `audio <codecId> : aucun décodeur, ni ici ni dans le navigateur` | No decoder is known for this track, here or in a browser (MP2). |
+| `audio <codecId> non remultiplexable` | A decodable track that can be neither copied into a MediaSource on this browser nor re-encoded by this engine: a PCM whose channel order is not certain, a Vorbis this browser does not decode. |
 | `ce navigateur n'accepte pas <codecId> et ne sait produire aucun codec de remplacement` | The track must be re-encoded and this browser has no usable `AudioEncoder` configuration (or the page is not a secure context). |
 | `Ce navigateur ne propose pas MediaSource.` | Neither `MediaSource` nor `ManagedMediaSource`. |
 | `Vidéo non prise en charge par ce navigateur : <mime>` | `isTypeSupported` refused the video string (HEVC on a browser without it, for instance). |
@@ -517,8 +523,8 @@ the prefix:
 | `Segment Matroska introuvable.`, `Aucune piste lisible dans ce fichier.` | A Matroska header with nothing to read. |
 | `Ce fichier ne contient aucune piste vidéo.` | No video track. |
 
-In practice the files that end up with the host's player are `.avi` files in MPEG-4 ASP and MP3, which no
-browser decodes, fragmented MP4s, and the codecs in the first table. A network failure or an abandoned read
+In practice the files that end up with the host's player are `.avi` files, whose container is not read and whose
+MPEG-4 ASP picture no browser decodes, fragmented MP4s, and the codecs in the first table. A network failure or an abandoned read
 during any of these steps is not a refusal and is re-thrown as it is (see
 [A refusal is a named error](#a-refusal-is-a-named-error)).
 
@@ -827,7 +833,7 @@ nearly, when nothing needs doing.
   frame.
 - **Sample entries → Matroska codec ids**: `avc1`/`avc3`/`dvav`/`dva1` → `V_MPEG4/ISO/AVC`
   (`avcC`), `hvc1`/`hev1`/`dvh1`/`dvhe` → `V_MPEGH/ISO/HEVC` (`hvcC`); a `dvcC` or `dvvC` box
-  becomes `dolbyVision`; `av01` → `V_AV1` (`av1C`), `vp09`/`vp08` → `V_VP9`/`V_VP8`, `mp4v` →
+  becomes `dolbyVision`; `av01` → `V_AV1` (`av1C`), `vp09` → `V_VP9` (`vpcC`), `vp08` → `V_VP8`, `mp4v` →
   `V_MPEG4/ISO/ASP`; `mp4a` → `A_AAC` (the AudioSpecificConfig out of `esds`, also looked for
   inside a QuickTime `wave` box) or `A_MPEG/L3`, `.mp3` → `A_MPEG/L3`, `ac-3`/`ec-3` →
   `A_AC3`/`A_EAC3` (no codec private, as in Matroska: the remuxer describes them from a frame),
@@ -1040,7 +1046,7 @@ or a resume read the file to its end looking for an IDR that never came, and pla
 start never closed its first group, holding the whole episode in memory. Both conditions stay
 required: a bare non-IDR I slice is the AVC counterpart of the HEVC `TRAIL_R` keyframes above,
 and a recovery point with a non-zero count only promises a correct picture some frames later.
-Other codecs (AV1) have nothing to read here, and the container's word stands.
+VP9 says it in its first byte. Other codecs (AV1) have nothing to read here, and the container's word stands.
 
 **A Matroska block is not always a picture** (`strayUnits`, `Remuxer.putBack`). A 1987 film in
 HEVC with Dolby Vision (2026-09-21) slips, before three of its CRA keyframes, a block holding
@@ -1464,12 +1470,14 @@ flowchart TD
   OWN --> DEMUX["audioDemux.ts<br/>packets from the engine's own container reader"]
   DEMUX -->|"AC-3, E-AC-3, DTS"| AC3["truehd/truehdDecoder.ts<br/>second worker instance<br/>ac3dts/ac3dts-wasm.mjs"]
   DEMUX -->|"FLAC"| FLAC["flacHeader.ts streamInfoHeader<br/>then libFLAC"]
-  DEMUX -->|"Opus mono or stereo<br/>AAC on Chromium"| BROWSER["the browser's AudioDecoder"]
+  DEMUX -->|"Opus mono or stereo<br/>MP3 · Vorbis<br/>AAC on Chromium"| BROWSER["the browser's AudioDecoder"]
+  DEMUX -->|"PCM"| CONV["pcmAudio.ts<br/>a plain conversion"]
   THDW --> PCM["Float32 planes<br/>standard channel order"]
   AACW --> PCM
   AC3 --> PCM
   FLAC --> PCM
   BROWSER --> PCM
+  CONV --> PCM
   PCM --> GAP["audioLeadGap.ts<br/>withLeadSilence"]
   GAP --> FOLD["audioTranscode.ts<br/>fold"]
   FOLD --> DIAL["dialogueEnhance.ts<br/>DialogueEnhancer, only when asked"]
@@ -1501,11 +1509,20 @@ Which codecs cross MediaSource is asked of the browser, never answered from a li
 | FLAC | Chrome, Firefox | decoded by libFLAC and re-encoded (Safari) |
 | Opus | Chrome, Edge, Firefox, Android (never WebKit) | mono and stereo decoded and re-encoded; more than two channels refused |
 | DTS (core, Express, lossless), TrueHD, MLP | nowhere | decoded and re-encoded |
-| MP3, PCM, MP2, Vorbis | nowhere | refused: `playableAudio` is false and the host hands over to its own player |
+| MP3 | nowhere (Firefox and Playwright's WebKit would take it, Chromium does not) | decoded by the browser's `AudioDecoder` and re-encoded; refused where that API is missing |
+| PCM (integer 16, 24, 32 bits, unsigned 8 bits in Matroska, float), 1, 2, 6 or 8 channels | nowhere | converted (`pcmOpener`) and re-encoded; other channel counts refused, as is a multichannel MP4 or MOV track whose file does not state the standard order |
+| Vorbis | nowhere (MediaSource takes it in a WebM only, and this engine writes MP4) | mono and stereo decoded by the browser's `AudioDecoder` and re-encoded, 3.0 and 5.1 too except on WebKit; refused where the browser does not decode it |
+| MP2 | nowhere | refused: `playableAudio` is false and the host hands over to its own player |
 
-Copyable codecs are the ones `audioCodecString` can name in an MP4 (`mp4a.40.x`, `flac`, `ac-3`, `ec-3`, `opus`); decodable ones are the set `DECODABLE_HERE` plus the two special cases of `transcodableAudio` (Opus up to two channels, AAC whose plan is `decode`).
+Copyable codecs are the ones `audioCodecString` can name in an MP4 (`mp4a.40.x`, `flac`, `ac-3`, `ec-3`, `opus`); decodable ones are the set `DECODABLE_HERE` plus the special cases of `transcodableAudio` (Opus up to two channels, AAC whose plan is `decode`, MP3, PCM, Vorbis).
 
-Software decoders: FFmpeg 7.1.6's AC-3, E-AC-3 and DTS decoders compiled to WebAssembly (`src/engine/ac3dts/ac3dts-wasm.mjs`, lazily loaded, wrapped by `ac3dts/ac3dtsCore.ts`), run by the same worker script as the TrueHD module but in a worker instance of its own (one worker per module, `truehd/truehdDecoder.ts`: a film with only AC-3 never loads the TrueHD one); libFLAC (`flacOpener` in `ownAudio.ts`, package `@wasm-audio-decoders/flac`); the browser's own `AudioDecoder` for mono and stereo Opus and for an AAC with a PCE on Chromium. Packets come from the engine's own container reader (`audioDemux.ts`), the one that already serves the picture, so nothing is read twice and there is a single idea of "second 1 234" in the file. `ownAudio.ts` can also open MP3 (browser decoder) and PCM (a byte conversion, `pcmOpener`), but the engine never asks it to: neither is in `transcodableAudio`, nor copied (`audioCodecString`), so such a track is refused like MP2 and Vorbis; only `benches/audio-ref-bench.spec.ts` decodes PCM.
+Software decoders: FFmpeg 7.1.6's AC-3, E-AC-3 and DTS decoders compiled to WebAssembly (`src/engine/ac3dts/ac3dts-wasm.mjs`, lazily loaded, wrapped by `ac3dts/ac3dtsCore.ts`), run by the same worker script as the TrueHD module but in a worker instance of its own (one worker per module, `truehd/truehdDecoder.ts`: a film with only AC-3 never loads the TrueHD one); libFLAC (`flacOpener` in `ownAudio.ts`, package `@wasm-audio-decoders/flac`); the browser's own `AudioDecoder` for mono and stereo Opus for an AAC with a PCE on Chromium, for MP3 and for Vorbis. Packets come from the engine's own container reader (`audioDemux.ts`), the one that already serves the picture, so nothing is read twice and there is a single idea of "second 1 234" in the file.
+
+PCM is a byte conversion (`pcmOpener`), and `pcmAudio.ts` holds the rest. Matroska gives a channel count and no layout: 1, 2, 6 and 8 are read in the standard order (compared with ffmpeg sample by sample), 3, 4, 5 and 7 are refused because several layouts share the number. In an MP4 or a MOV (`sowt`, `twos`, `in24`, `in32`, `fl32`, `fl64`, `lpcm`, `ipcm`, `fpcm`), 5.1 and 7.1 are taken only when `chan` or `chnl` states that order. One MP4 sample is one PCM frame there: the table is read by pieces of a tenth of a second (`pcmChunkTable`), otherwise three minutes would exhaust `MAX_SAMPLES`. Whatever the size of the file's blocks, the sound reaches the encoder in blocks of 1024 frames (`pcmBlocks`): a block of several seconds is never held decoded, and WebKit's AAC encoder on Linux dates its frames on the blocks it is given.
+
+MP3 needs two things the other codecs do not, both measured on 2026-12-29 with a beep on a flash in Chromium, Firefox and Playwright's WebKit. No browser removes the silence an MP3 encoder puts before the sound, so a Matroska track's `CodecDelay` is subtracted from its timestamps (`encoderDelayUs` in `audioDemux.ts`; an MP4 says it in its edit list, already followed): without it the sound is 23 ms late at 48 kHz, 25 ms at 44.1. The decoder never receives the negative timestamps this gives, because WebKit on Linux then returns the sound with its pieces out of order (`lift` in `ownAudio.ts`).
+
+Vorbis has its own file, `vorbisAudio.ts`; the common decoder knows nothing about it. Whether the browser decodes it is asked before the tracks are ranked (`askVorbis`, from `primeAudioDelivery`), otherwise an unreadable Vorbis could be chosen over an AAC of the same file. Three things were measured on 2026-12-29. A Vorbis block overlaps the previous one, so the first packet gives no sound: a seek starts 0.2 s earlier (`VORBIS_LEAD_S`), and that first packet carries the time of the second, without which Chromium plays 21 ms early at 48 kHz. Chromium counts samples without reading the packets' times again, so after a hole in the track a new decoder is opened. A 3.0 and a 5.1 come out in the standard order on Chromium 161 and Firefox 162, compared with ffmpeg one tone per channel; Safari was not measured, and they are refused there.
 
 `audioDemux.ts` reproduces, on purpose, the behaviour of the demuxer it replaced so that the delivered sound stayed identical: the starting packet is the last one whose timestamp is at or before the time asked for (the first of the track when asking before it), frames of a laced block are spread over the block's duration, the decoded clock is accumulated over the durations returned and re-aligned only when it drifts by a frame. One thing differs, on purpose: it says that a track is silent instead of reading on for its next packet (`SilenceWatch`). When 5 s of picture (`SILENCE_MARGIN_S`; 45 s, `GIVE_UP_S`, from the start of the file before any packet) go by without one, it returns an empty packet meaning "nothing up to here", and keeps looking as more is asked for. The symptom that asked for it: a seek past the last frame of a dub shorter than the film re-read the whole file (18.9 GB for one film). AC-3, E-AC-3 and DTS packets go to the worker in batches of a quarter of a second (`BATCH_S`): one message per AC-3 frame (32 ms) was thirty round trips per second of sound.
 
@@ -1564,6 +1581,7 @@ Both halves must hold: the browser must be able to **produce** the codec *and* *
 - **The channel count may go down.** Measured on Chrome for Windows: it encodes AAC in 2 and 6 channels, not 8. An E-AC-3 7.1 track (a film whose dub is 7.1 Atmos) had no replacement at all and the path was refused. The plan now tries the source's count, then 6, then 2: going from 7.1 to 5.1 costs two surround channels, the alternative costs the whole path.
 - **Never a count without a layout.** Five or seven channels do not say where each rank goes, and an encoder that accepts them orders them its own way. They are raised to the known count above (5 to 6, 7 to 8, `knownLayoutAtLeast`) and go through `fold`'s rule for unknown layouts (see "Channel order").
 - **Apple's AAC encoder is never asked for more than six channels** (`appleAacCap`).
+- **A plan that fails in use is replaced.** `isConfigSupported` can lie: WebKit on Linux announces AAC 5.1 and answers "Encoding failed" at every rate (2026-12-29). `AudioTranscoder.open` then tries the next plan for real and the page remembers the failure (`failedPlans`), so the next track, a seek or a rebuild does not pay for it again, and `knownTranscodePlan` follows. A second silent encoder (8 s each) ends the attempts. If nothing works, the failures are forgotten and the first plan's error is raised. A multichannel Opus taken as a replacement must describe its layout (mapping family 1), and is never taken on an Apple system, where its channel order has not been measured: WebKit's says family 255, MediaSource accepts it, and only front left and front right are heard. Stereo follows.
 
 The answer is kept (`knownTranscodePlan`) for the places that cannot wait: track ranking is synchronous and breaks ties on the channels *delivered* (`deliveredAudio`), so `primeAudioDelivery` puts the question for every track to be re-encoded before the opening track is chosen. It is the browser's answer kept as given, never guessed; before it has been asked, ranking falls back on source channels. See [track selection](#track-selection).
 
@@ -1633,7 +1651,9 @@ Two shapes are measured. `PM/M/P/0` (front [pair, mono], side [mono], back [pair
 Whether the browser takes a PCE as-is is `effectivePceAnswer` (`src/engine/aacPceProbe.ts`):
 
 - **Chromium** (Chrome, Edge, Silk on Fire TV): its refusal is proven, so without a stored answer the track is rewritten or decoded. The question is put once, in the background, by a real MediaSource append (`probePceCopy`: an init segment carrying the reference PCE, then one silent AAC frame with the same PCE, and the buffered range that results, 1.5 s at most), never on the path of an open: the open that raised the question takes the safe path, the following ones read the answer from `localStorage` (key `lumen-aac-pce-mse:v2`, valid for that exact user agent string). Chromium decodes a PCE with its own `AudioDecoder` (FFmpeg inside, measured) and falls back to the WebAssembly module only if it refuses the track.
-- **Every other engine copies**, as all AAC was copied before 2026-10-10: acceptance depends on the *shape* of the PCE (CoreAudio decodes the 7.1 of one film, not the 5.1 of the reference file), a one-PCE probe says nothing about the others, and the "safe" decode path is not safe on WebKit, whose decoder fails on that PCE. Only a refusal observed at append time, for *that* shape and that host build (`takePceCopyRefusal`, stored under `lumen-aac-pce-refus:v1`, keyed by the bytes of the configuration and by `LumenHost.build`), makes the next open decode it. `isPceRefusalMessage` restricts what counts as such a refusal to a closed source, an element error 4 or a refused append: a picture decode failure while a PCE is being copied says nothing about the sound. When it is decoded outside Chromium, it is by the WebAssembly FFmpeg decoder, never the browser's. `takePceCopyRefusal` and `notePceCopyWorked` have no caller inside `src/engine`: recording the refusal and rebuilding once is the host's side of the contract, and both are exported by `src/index.ts` for it. The host asks `takePceCopyRefusal(message)` on a failure before the first picture (it answers true once), reopens at the same position, and calls `notePceCopyWorked()` at the first picture. The Jellyfin bridge does so since 2026-12-04, once per stream; before, such a refusal ended in a server transcode (`plugin/web/navigateur/aac-refuse.mjs`).
+- **Every other engine copies**, as all AAC was copied before 2026-10-10: acceptance depends on the *shape* of the PCE (CoreAudio decodes the 7.1 of one film, not the 5.1 of the reference file), a one-PCE probe says nothing about the others, and the "safe" decode path is not safe on WebKit, whose decoder fails on that PCE. Only a refusal observed at append time, for *that* shape and that host build (`takeCopyRefusal`, `src/engine/copyRefusal.ts`, stored under `lumen-aac-pce-refus:v1`, keyed by the bytes of the configuration and by `LumenHost.build`), makes the next open decode it. `isPceRefusalMessage` restricts what counts as such a refusal to a closed source, an element error 4 or a refused append: a picture decode failure while a PCE is being copied says nothing about the sound. When it is decoded outside Chromium, it is by the WebAssembly FFmpeg decoder, never the browser's. `takeCopyRefusal` and `noteCopyWorked` have no caller inside `src/engine`: recording the refusal and rebuilding once is the host's side of the contract, and both are exported by `src/index.ts` for it. The host asks `takeCopyRefusal(message)` on a failure before the first picture (it answers true once), reopens at the same position, and calls `noteCopyWorked()` at the first picture. (Until 0.1.25 they were `takePceCopyRefusal` and `notePceCopyWorked`; both names are exported.) The Jellyfin bridge does so since 2026-12-04, once per stream; before, such a refusal ended in a server transcode (`plugin/web/navigateur/aac-refuse.mjs`).
+
+**AC-3, E-AC-3 and FLAC copied on the word of `isTypeSupported`** follow the same recovery since 2026-12-29: one mechanism, `copyRefusal.ts`, to which each copy says its key and which failures blame it. `MseSource` notes which buffer was refused (`noteAudioRefused`), since the error's sentence does not name it; otherwise the element's own message must name the audio decoder. Safari's "Media failed to decode" names nobody, so nothing is concluded from it. The refusal is kept with those of the PCE, per codec, channel count and sample rate, and `naturalDelivery` then decodes the track.
 
 **"Enhance dialogue"** (`RemuxOptions.dialogue`, `RemuxPlaybackOptions.dialogue`: `"off"`, `"on"` or `"strong"`) shapes the voices inside this re-encode: `DialogueEnhancer` (`src/engine/dialogueEnhance.ts`) runs between `fold` and the encoder's channel order, on the channels the chain delivers (a 5.1 stays a 5.1, nothing is folded in order to process). It splits voice (the centre of a 3.0, 5.1 or 7.1, the mid of a stereo, the channel of a mono) from background: the voice is equalised (low cut at 150 Hz, body at 1 kHz, presence at 3 kHz) and only ever raised (a leveller driven by the voice alone); the background is attenuated, ducked while a speech detector on the voice channel hears speech (energy at 300 to 3400 Hz against full band), capped relative to the voice during speech, and compressed on its own, so an explosion never lowers the voice; two limiters at -1 dBFS, voice and background. Version 1 used one linked compressor over every channel and lowered the voice with the explosions (-11 dB measured on one scene). Any layout other than 1, 2, 3, 6 or 8 channels has no certain centre at rank 2: background compression only, no channel favoured. Filters and envelopes are reset at every seek, like the encoder.
 
@@ -1701,11 +1721,13 @@ the element's own fitting rules show it. A host that wants to enlarge the pictur
 
 ## Subtitles in the engine
 
-The engine reads text subtitles and hands the host plain lines to draw. It draws nothing itself: size,
-position on screen and styling are the host's.
+The engine reads text subtitles and hands the host plain lines to draw: size, position on screen and styling are the host's.
+Subtitles that are pictures are the exception, see [Image subtitles](#image-subtitles).
 
 **What is read.** The text tracks, named once in `src/engine/subtitleMarkup.ts` (`TEXT_SUBTITLE_CODECS`):
-`S_TEXT/UTF8`, `S_TEXT/ASCII`, `S_TEXT/ASS`, `S_TEXT/SSA`. An MP4 `tx3g` (mov_text) track is described as
+`S_TEXT/UTF8`, `S_TEXT/ASCII`, `S_TEXT/ASS`, `S_TEXT/SSA`, and WebVTT as `S_TEXT/WEBVTT`, `D_WEBVTT/SUBTITLES` or
+`D_WEBVTT/CAPTIONS` (the `D_` form, which ffmpeg writes in a WebM, puts the cue's identifier and settings on two lines
+before the text: they are dropped, position included). An MP4 `tx3g` (mov_text) track is described as
 `S_TEXT/UTF8` by `src/engine/mp4Demux.ts`, its text taken from the sample by `timedText`, and follows the
 same path. `Remuxer.subtitleTracks()` lists the enabled tracks of those codecs, and
 `RemuxPlayback.subtitleTracks` gives them to the host as `PlayerTrack`.
@@ -1804,8 +1826,36 @@ container already carry it. A subtitle file is timed on the file's clock, and re
 much early: a quarter of a second on an HEVC film (2026-09-23). `RemuxPlayback.presentationDelay` gives the
 value in seconds; a host reading an external track asks for `textAt(currentTime - presentationDelay)`.
 
-**Image subtitles (PGS, VobSub) are not handled.** They are not listed in `subtitleTracks`, rather than
-appearing there inert, and neither is any other subtitle codec outside the four above.
+### Image subtitles
+
+Blu-ray (PGS) and DVD (VobSub) tracks are pictures. They are listed apart, in `RemuxPlayback.imageSubtitleTracks`: `subtitleAt` has
+no text to give for them, and a host that draws only text would have a mute entry in its menu. DVB subtitles (television
+recordings) are in neither list.
+
+`ImageSubtitles` (`src/engine/imageSubtitles.ts`) draws them, without a framework. One per film, given to every opening:
+
+```ts
+const images = new ImageSubtitles(video);
+const probe = await probePlaybackPath({ streamUrl, startSeconds: 0, onError, imageSubtitles: images });
+const playback = await probe.start(video);
+images.select(playback.imageSubtitleTracks[0]?.number ?? null); // null: none
+images.destroy(); // with the player
+```
+
+`size` (a factor), `delay` (seconds) and `margins` (`{ top, bottom }`, the pixels your controls cover) may be set at any time. The
+layer goes right after the `<video>` in the same parent; make that parent full screen, not the video.
+
+- **Nothing more is read while the film plays.** The main reader hands the blocks over as they go by (`listenToImageBlocks`,
+  `mediaFile.ts`), and they are kept compressed, 8 MB at most, the farthest from the head dropped first.
+- **A seek into the middle of a line.** Its block is behind the head. The Matroska index says where it is
+  (`CuePoint.blockOffset`), and it is read alone, in 32 KB pieces (`thriftySource.ts`), three attempts at most. Meanwhile nothing
+  shows, never the previous line. Without that index entry, the line is missing until the next one.
+- **When it leaves**: the block's duration, or the one a DVD packet carries, or the next block.
+- **Where and how large**: the text is cut out of the disc's frame and placed on the line of ordinary subtitles, at the top when the
+  disc puts it there. At the disc's own coordinates it fell into the black bars, or off a phone's screen. Its size is that of a
+  line of text (`subtitleFontPx`), not the disc's, made for a television. DVD pixels are not square: this is corrected.
+- **Colours**: PGS in BT.709 above 576 lines and BT.601 below, limited range; VobSub as the track's header gives them.
+- **A damaged block is a missing subtitle**, never a failure: every size is bounded before any allocation.
 
 **With the Jellyfin bridge**, none of the above draws anything: jellyfin-web keeps drawing its own
 subtitles, from the cues its server sends, and its own track menu. Those cues are timed on the file's
@@ -2369,14 +2419,14 @@ stream and plays it with its own player, transcoded by the server. See also
 | Limitation | Detail |
 |---|---|
 | **No adaptive bitrate** | The file is read as it is, at its original bitrate. The engine measures what the link delivers and can say that a slow opening is the link's doing (`src/support/slowLink.ts`), but it makes no lighter version itself: it can only move to one the host asks a server for ([Changing the source while the film plays](#changing-the-source-while-the-film-plays)). Without that, a link too slow for the file is the host's to handle (the Jellyfin bridge leaves the file to the regular player when a bitrate cap is below the file's) |
-| **The picture is never decoded here** | Video is copied into the fragmented MP4 and decoded by the browser. A video codec the browser does not decode, or one the remux does not write (anything but H.264, HEVC and AV1), is refused at the probe, by name, for the host to hand to another player |
+| **The picture is never decoded here** | Video is copied into the fragmented MP4 and decoded by the browser. A video codec the browser does not decode, or one the remux does not write (anything but H.264, HEVC, AV1 and VP9), is refused at the probe, by name, for the host to hand to another player |
 | **Dolby Vision without an HDR10 base layer is refused** | Profile 5 has no standard base: played as plain HEVC its colours would be wrong |
 | **TrueHD is decoded here, its objects are not rendered** | FFmpeg's decoder compiled to WebAssembly (FFmpeg 7.1.6), run in a worker (`truehd/truehdWorker.mjs`; on the main thread in quarter-second batches with a yield between them when no worker can be created, see [The WebAssembly decoders](#the-webassembly-decoders)), re-encoded like DTS. Validated against `ffmpeg astats` to 0.01 dB on every channel; at most 88 ms of silence after a seek. Atmos and DTS:X objects are not rendered: the channel bed is |
 | **Decoded sound is re-encoded, with loss** | A track the browser does not take is decoded and encoded again (AAC or Opus, whichever the browser's encoder produces). 5.1 stays 5.1; 7.1 is kept where the encoder produces eight channels and folded to 5.1 elsewhere (always on Apple systems) |
-| **Some audio has no path** | MP2, MP3, Vorbis and PCM tracks, and an Opus track of more than two channels where it cannot be copied (WebKit, or a browser that refuses Opus in a MediaSource): the order in which Apple's decoder returns multichannel Opus was never measured, and these tracks are refused rather than betting on where the voices land |
+| **Some audio has no path** | MP2 tracks, a Vorbis track the browser does not decode (or in 3.0 or 5.1 on WebKit), a PCM track whose channel layout is not certain, and an Opus track of more than two channels where it cannot be copied (WebKit, or a browser that refuses Opus in a MediaSource): the order in which Apple's decoder returns multichannel Opus was never measured, and these tracks are refused rather than betting on where the voices land |
 | **False keyframes cost one seek in eighty** | On the affected file only; a few seconds of frames nobody sees are re-read (see [The remux pipeline](#the-remux-pipeline)) |
 | **ASS/SSA without styling** | Dialogue only, see [Subtitles in the engine](#subtitles-in-the-engine) |
-| **Image subtitles not handled** | PGS and VobSub are neither listed nor rendered by the engine. A host covers them with its own renderer or with a text file alongside |
+| **Image subtitles: PGS and VobSub in Matroska only** | DVB is neither listed nor drawn. They are drawn only for a host that asks, see [Image subtitles](#image-subtitles) |
 | **Fragmented MP4 refused as input** | `moof`/`mvex` files carry no sample tables; the header read refuses them by name. Only the first media edit of an edit list is followed |
 | **An MP4's index is read whole** | `moov` lists every sample, 2 to 14 MB on a feature film, fetched before the first frame: what a `<video>` given the URL reads too. Matroska's header and index are 0.2 MB |
 | **FLAC is carried where it is taken, decoded here where it is not** | Chrome and Firefox accept FLAC in a MediaSource and get it untouched. Safari refuses it, and it is decoded by libFLAC compiled to WebAssembly (`@wasm-audio-decoders/flac`, `flacOpener` in `src/engine/ownAudio.ts`) and re-encoded like DTS. Verified against `ffmpeg astats` on 24-bit stereo, 16-bit mono and 24-bit 5.1 tracks: every channel within 0.05 dB, dialogue in the centre |
@@ -2409,6 +2459,7 @@ Everything is under `src/`. `src/index.ts` is the public entry point: what a hos
 | `engine/mp4Muxer.ts` | The initialisation segment and the media segments, one track per segment |
 | `engine/mp4SampleEntries.ts` | The boxes that tell a player how to decode: video records copied, audio descriptions built |
 | `engine/codecConfig.ts` | Codec strings, and what a keyframe actually is |
+| `engine/vp9Config.ts` | VP9: the `vpcC` and codec string, read from the first keyframe (`completeVp9Config` in `mediaFile.ts`) |
 | `engine/remuxer.ts` | The core: segments, fragments, subtitles, audio tracks |
 | `engine/remuxPlayback.ts` | Assembly: a file in, a playing `<video>` out |
 | `engine/pathSelector.ts` | Which path, and why |
@@ -2442,10 +2493,13 @@ Everything is under `src/`. `src/index.ts` is the public entry point: what a hos
 | `engine/audioTranscode.ts` | Audio decoding and re-encoding: the transcoder, the plan the browser's encoder accepts, folding and channel order |
 | `engine/softwareAudio.ts` | The decoded track as the transcoder reads it, whichever decoder produced it |
 | `engine/audioDemux.ts` | The audio packet reader, on the container reader that already serves the picture |
+| `engine/pcmAudio.ts` | PCM: which tracks are read, how an MP4 or a MOV describes them, blocks of equal size |
+| `engine/vorbisAudio.ts` | Vorbis: whether this browser decodes it, and how its decoder has to be fed |
 | `engine/ownAudio.ts` | Which decoder opens a track (FFmpeg module, libFLAC's `flacOpener`, a plain conversion for PCM, the browser's `AudioDecoder`) |
 | `engine/audioLeadGap.ts` | Sound that starts after the picture, and the silence that fills the gap, see [Sound that starts after the picture](#sound-that-starts-after-the-picture) |
 | `engine/aacConfig.ts` | What an AAC configuration says (a PCE read in full) and the one decision taken from it (`aacPlan`): rewrite, copy or decode |
 | `engine/aacPceProbe.ts` | Whether this browser takes an AAC with a PCE as it is in a MediaSource, asked once by a real append, the answer kept |
+| `engine/copyRefusal.ts` | A track copied as it is that the browser refuses before the first picture: remembered, then decoded at the reopening |
 | `engine/flacHeader.ts` | The stream header libFLAC is given: `fLaC` and STREAMINFO, nothing else of the track's private data |
 | `engine/dialogueEnhance.ts` | Dialogue enhancement, applied in the re-encoding chain on the delivered channels |
 | `engine/truehd/truehdAudio.ts` | A TrueHD/MLP track decoded here, in the shape of any decoded track: block reading, batches, pre-roll |
@@ -2465,6 +2519,9 @@ Everything is under `src/`. `src/index.ts` is the public entry point: what a hos
 |---|---|
 | `engine/externalSubtitles.ts` | Subtitle files alongside: fetching, parsing, lookup by time |
 | `engine/subtitleMarkup.ts` | Markup stripping, for internal tracks **and** files; text of a subtitle block (`subtitleText`); simultaneous lines |
+| `engine/imageSubtitles.ts` | The layer that draws PGS and VobSub over the video |
+| `engine/pgs/` | Their decoding: `decode.ts` (PGS), `vobsub.ts`, `blocks.ts` (which picture at this instant), `place.ts` (where, how large) |
+| `engine/thriftySource.ts` | The same file read in small pieces, for a block read alone |
 | `engine/playerTrack.ts` | A track as the host sees it (`PlayerTrack`), read from the container |
 | `support/trackPreferences.ts` | Language comparison, forced, description and commentary tracks, the ranking of audio tracks, the subtitle modes |
 | `engine/capabilities.ts` | What the device accepts, measured |

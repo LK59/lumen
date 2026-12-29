@@ -157,6 +157,38 @@ export interface SubtitleCue {
   text: string;
 }
 
+const NAMED_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", lrm: "\u200e", rlm: "\u200f" };
+
+/**
+ * Les échappements du WebVTT, rendus en caractères. Jellyfin convertit chaque fichier à côté du film
+ * en WebVTT et y échappe `&`, `<` et `>` comme la norme le demande ; le lecteur, qui dessine ses lignes
+ * lui-même, les affichait tels quels — un film
+ * et sur une série des « &lt;couleur de police=" » (chasse du 18/11/2026). Un `<track>`
+ * du navigateur les décode de lui-même ; ici, c'est à nous. Une entité inconnue reste telle quelle.
+ */
+export function decodeCueEntities(text: string): string {
+  if (!text.includes("&")) return text;
+  return text.replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,6});/gi, (whole, name: string) => {
+    if (name[0] === "#") {
+      const code = name[1] === "x" || name[1] === "X" ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    return NAMED_ENTITIES[name.toLowerCase()] ?? whole;
+  });
+}
+
+/**
+ * Un bloc WebVTT, rendu en texte. Deux rangements existent : `S_TEXT/WEBVTT` (Matroska) ne met que la réplique dans le bloc ;
+ * `D_WEBVTT/…` (WebM, celui qu'écrit ffmpeg) la fait précéder de deux lignes, l'identifiant et les réglages, souvent vides.
+ * Laissées, elles s'afficheraient au-dessus de la réplique. Les échappements se décodent après le retrait des balises :
+ * un « &lt;b&gt; » est du texte.
+ */
+function webvttText(raw: string, codecId: string): string {
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+  const said = codecId.startsWith("D_WEBVTT/") ? lines.slice(2) : lines;
+  return decodeCueEntities(stripSubtitleMarkup(said.join("\n"))).trim();
+}
+
 /**
  * Les sous-titres texte que le lecteur dessine lui-même. ASS et SSA n'y sont que pour leurs mots :
  * le style, la position et les polices embarquées sont laissés, ce qui ne se voit pas sur un
@@ -164,7 +196,11 @@ export interface SubtitleCue {
  * nettoyés vaut mieux que priver 218 fichiers de leurs sous-titres pour leur mise en forme — voir
  * `subtitleText`.
  */
-export const TEXT_SUBTITLE_CODECS = new Set(["S_TEXT/UTF8", "S_TEXT/ASCII", "S_TEXT/ASS", "S_TEXT/SSA"]);
+export const TEXT_SUBTITLE_CODECS = new Set(["S_TEXT/UTF8", "S_TEXT/ASCII", "S_TEXT/ASS", "S_TEXT/SSA", "S_TEXT/WEBVTT", "D_WEBVTT/SUBTITLES", "D_WEBVTT/CAPTIONS"]);
+
+/** Les pistes d'images que le moteur sait dessiner (`imageSubtitles.ts`) : Blu-ray et DVD. Pas le DVB de la télévision. */
+export const isImageSubtitleCodec = (codecId: string): boolean => codecId === "S_HDMV/PGS" || isVobSubCodec(codecId);
+export const isVobSubCodec = (codecId: string): boolean => codecId === "S_VOBSUB";
 
 /**
  * Le texte affichable d'un bloc de sous-titre.
@@ -183,6 +219,7 @@ export const TEXT_SUBTITLE_CODECS = new Set(["S_TEXT/UTF8", "S_TEXT/ASCII", "S_T
  * servait déjà.
  */
 export function subtitleText(raw: string, codecId: string): string {
+  if (codecId === "S_TEXT/WEBVTT" || codecId.startsWith("D_WEBVTT/")) return webvttText(raw, codecId);
   if (codecId !== "S_TEXT/ASS" && codecId !== "S_TEXT/SSA") {
     return stripSubtitleMarkup(raw).trim();
   }

@@ -18,7 +18,7 @@ import { audioSampleEntryFor } from "./mp4SampleEntries";
 import { initSegment, mediaSegment, type MuxTrackInfo } from "./mp4Muxer";
 import { sourceConstructor } from "./mseSupport";
 import { isChromiumEngine } from "./bufferBudget";
-import { hostBuild } from "../host";
+import { copyRefused, forgetCopy, noteCopy, __testing as copies } from "./copyRefusal";
 
 /**
  * Le PCE d'un film à 48 kHz, tel que l'encodeur de FFmpeg l'écrit pour un 5.1 (`-aac_pce 1`) :
@@ -41,8 +41,6 @@ export const PROBE_FRAME = Uint8Array.from([
 // où tout AAC se copiait avant le 10/10. La v1 n'est plus lue ; la v2 ne sert qu'à Chromium.
 const STORAGE_KEY = "lumen-aac-pce-mse:v2";
 const LEGACY_KEYS = ["lumen-aac-pce-mse:v1"];
-/** Les refus de copie, par FORME de PCE (les octets de l'AudioSpecificConfig), valables pour ce build. */
-const REFUSALS_KEY = "lumen-aac-pce-refus:v1";
 const PROBE_TIMEOUT_MS = 1500;
 
 /** La réponse gardée pour ce navigateur, ou `null` si la question n'a jamais été posée ici. */
@@ -69,7 +67,7 @@ export function pceCopyAccepted(): boolean | null {
  * « chemin sûr » du décodage ne l'est pas sur WebKit : le décodeur de Safari (CoreAudio) échoue sur
  * ce même PCE (« InternalAudioDecoderCocoa decoding failed », un iPhone, 10/10/2026, 21:52),
  * ce qui envoyait au lecteur serveur un film que Safari aurait peut-être copié. Si la copie est
- * refusée à l'envoi, `takePceCopyRefusal` le retient et l'hôte reconstruit une fois en décodant.
+ * refusée à l'envoi, `takeCopyRefusal` le retient et l'hôte reconstruit une fois en décodant.
  */
 export function effectivePceAnswer(asc?: Uint8Array | null): boolean | null {
   dropLegacyKeys();
@@ -87,7 +85,7 @@ export function effectivePceAnswer(asc?: Uint8Array | null): boolean | null {
   // Tout autre moteur COPIE, comme avant le 10/10 — sans jamais lire la réponse globale de la sonde :
   // l'acceptation dépend de la FORME du PCE (CoreAudio décode le 7.1 d'un film, pas le 5.1 d'un autre
   // Le fichier de référence), et une sonde à un seul PCE ne dit rien des autres. Seul un refus constaté à l'envoi, pour
-  // CETTE forme et ce build, fait décoder (`takePceCopyRefusal`).
+  // CETTE forme et ce build, fait décoder (`takeCopyRefusal`).
   return asc && shapeRefused(asc) ? false : true;
 }
 
@@ -97,43 +95,8 @@ function shapeKey(asc: Uint8Array): string {
   return hex;
 }
 
-function readRefusals(): string[] {
-  try {
-    if (typeof localStorage === "undefined") return [];
-    const raw = localStorage.getItem(REFUSALS_KEY);
-    if (!raw) return [];
-    const stored = JSON.parse(raw) as { build?: string; shapes?: unknown };
-    // Un refus vaut pour ce build : une mise à jour du lecteur (ou du navigateur) peut le lever.
-    if (stored.build !== hostBuild() || !Array.isArray(stored.shapes)) return [];
-    return stored.shapes.filter((x): x is string => typeof x === "string");
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Les refus de cette page, en mémoire : lus avant le stockage, et seuls à compter quand il refuse
- * d'écrire (navigation privée, quota) — sans eux, la reconstruction recopiait la forme qu'on venait
- * de voir refusée (chasse du 11/10/2026, B1).
- */
-const refusedHere = new Set<string>();
-
-function shapeRefused(asc: Uint8Array): boolean {
-  const key = shapeKey(asc);
-  return refusedHere.has(key) || readRefusals().includes(key);
-}
-
-function rememberShapeRefusal(asc: Uint8Array): void {
-  refusedHere.add(shapeKey(asc));
-  try {
-    const shapes = readRefusals();
-    const key = shapeKey(asc);
-    if (!shapes.includes(key)) shapes.push(key);
-    localStorage.setItem(REFUSALS_KEY, JSON.stringify({ build: hostBuild(), shapes: shapes.slice(-32) }));
-  } catch {
-    // Stockage refusé : la copie sera retentée, puis décodée à nouveau — rien de pire qu'avant.
-  }
-}
+/** Un refus déjà constaté pour cette FORME de PCE (les octets de l'AudioSpecificConfig), sur ce build. */
+const shapeRefused = (asc: Uint8Array) => copyRefused(shapeKey(asc));
 
 let legacyDropped = false;
 function dropLegacyKeys(): void {
@@ -146,10 +109,6 @@ function dropLegacyKeys(): void {
   }
 }
 
-/** Un AAC à PCE est-il copié tel quel par le pipeline qui s'ouvre ? Posé par le remultiplexeur. */
-let pceCopyInEffect = false;
-/** La configuration de ce PCE copié — pour retenir un refus de CETTE forme. */
-let pceCopyAsc: Uint8Array | null = null;
 /** Le repli d'une reconstruction après refus, porté sur la décision suivante. */
 let pendingFallback: string | null = null;
 /** La dernière décision AAC à PCE de ce navigateur, pour la ligne `start` du journal. */
@@ -158,10 +117,16 @@ let lastPceDecision: { plan: string; answer: boolean | null; fallback: string | 
 export function notePceDecision(plan: "copy" | "rewrite" | "decode", copiedAsIs: boolean, asc?: Uint8Array | null): void {
   lastPceDecision = { plan, answer: effectivePceAnswer(asc), fallback: pendingFallback };
   pendingFallback = null;
-  if (copiedAsIs) {
-    pceCopyInEffect = true;
-    pceCopyAsc = asc ?? null;
-  }
+  if (!copiedAsIs) return;
+  noteCopy({
+    key: asc ? shapeKey(asc) : null,
+    blames: (message) => message === undefined || isPceRefusalMessage(message),
+    refused: () => (pendingFallback = "copie refusée → décodage"),
+    // Rien à retenir hors Chromium : la copie y est le comportement par défaut.
+    worked: () => {
+      if (typeof navigator !== "undefined" && isChromiumEngine(navigator.userAgent ?? "")) remember(true);
+    },
+  });
 }
 
 /** Ce qui est écrit sur la ligne `start` : le plan AAC à PCE retenu, la réponse suivie, le repli. */
@@ -187,40 +152,12 @@ export function isPceRefusalMessage(message: string): boolean {
   return /MediaSource closed|refusé une opération sur le tampon/.test(message);
 }
 
-/**
- * La copie d'un PCE vient d'être refusée par le navigateur avant la première image : vrai une seule
- * fois — le refus est gardé pour CETTE forme (et ce build), et la reconstruction qui suit décode.
- * `message`, la panne : seul un refus de source ou d'envoi compte (`isPceRefusalMessage`).
- */
-export function takePceCopyRefusal(message?: string): boolean {
-  if (!pceCopyInEffect) return false;
-  pceCopyInEffect = false;
-  if (message !== undefined && !isPceRefusalMessage(message)) {
-    pceCopyAsc = null;
-    return false;
-  }
-  if (pceCopyAsc) rememberShapeRefusal(pceCopyAsc);
-  pceCopyAsc = null;
-  pendingFallback = "copie refusée → décodage";
-  return true;
-}
-
-/** La copie d'un PCE a donné une image : rien à retenir hors Chromium — c'est le comportement par défaut. */
-export function notePceCopyWorked(): void {
-  if (!pceCopyInEffect) return;
-  pceCopyInEffect = false;
-  pceCopyAsc = null;
-  try {
-    if (typeof navigator !== "undefined" && isChromiumEngine(navigator.userAgent ?? "")) remember(true);
-  } catch {
-    // Rien à garder.
-  }
-}
+/** Les noms d'avant `copyRefusal.ts`, du temps où le PCE était seul concerné : des hôtes les appellent. */
+export { takeCopyRefusal as takePceCopyRefusal, noteCopyWorked as notePceCopyWorked } from "./copyRefusal";
 
 /** Un nouveau pipeline s'ouvre : l'état de la copie précédente ne le concerne plus. */
 export function resetPceCopyState(): void {
-  pceCopyInEffect = false;
-  pceCopyAsc = null;
+  forgetCopy();
   lastPceDecision = null;
 }
 
@@ -351,14 +288,12 @@ export async function probePceCopy(): Promise<boolean | null> {
 export const __testing = {
   reset: () => {
     pending = null;
-    pceCopyInEffect = false;
-    pceCopyAsc = null;
     pendingFallback = null;
     lastPceDecision = null;
     legacyDropped = false;
-    refusedHere.clear();
+    copies.reset();
   },
   STORAGE_KEY,
-  REFUSALS_KEY,
+  REFUSALS_KEY: copies.REFUSALS_KEY,
   LEGACY_KEYS,
 };

@@ -2,8 +2,9 @@
 
 The engine of Lumen for Jellyfin, on its own. It reads a video file **as it is** from a URL that honours `Range`,
 remuxes it into fragmented MP4 for Media Source Extensions in the browser, and decodes the audio the browser
-cannot play (TrueHD, DTS, AC-3, FLAC and others, in WebAssembly) before re-encoding it with the browser's own
-`AudioEncoder`. The server only sends bytes.
+cannot play from there (TrueHD, DTS, AC-3, FLAC and others) before re-encoding it with the browser's own
+`AudioEncoder`. It reads MKV, WebM, MP4 and MOV; the [full table](../README.md#what-it-can-play) lists the codecs. The server
+only sends bytes.
 
 To see it play a file of yours: [the demo](https://laterna.fr/en/lumen/demo/). To use it in a project: `npm install @lk59/lumen-core`, then the [five-minute guide](npm-readme.md). This page is for working on
 the engine itself.
@@ -17,7 +18,9 @@ It knows nothing about the application hosting it. What it asks of its host is i
 | [`npm-readme.md`](npm-readme.md) | The five-minute guide, and the front page of the npm package |
 | [`docs/ENGINE.md`](docs/ENGINE.md) | The technical reference: how each module works, the rule it follows and the measurement behind it, with diagrams of the engine, of one playback, of the audio chain, of a seek and of a loss |
 | [`examples/player.ts`](examples/player.ts) | A complete host, ready to copy: open, play, seek, change track, hand over, destroy |
+| [`docs/RELAYS.md`](docs/RELAYS.md) | Plugging in your server (a lighter version on a slow connection) and your other player: who does what, and the HTTP contract |
 | [`examples/slow-connection.ts`](examples/slow-connection.ts) | Optional: the same host with a lighter version on a slow connection |
+| [`examples/lighter-server/`](examples/lighter-server/server.mjs) | An example of the server side: Node and ffmpeg, no dependency |
 | [`docs/INTEGRATORS.md`](docs/INTEGRATORS.md) | What changes from one version to the next for a project that embeds the engine |
 | [`benches/README.md`](benches/README.md) | The byte-identity benches and the comparison against Jellyfin |
 | [`../docs/jellyfin-web-bridge.md`](../docs/jellyfin-web-bridge.md) | How the Jellyfin web client hosts the engine |
@@ -28,7 +31,8 @@ It knows nothing about the application hosting it. What it asks of its host is i
 |---|---|
 | `src/index.ts` | The public API: everything a host is allowed to import |
 | `src/host.ts` | What the host provides: request headers (token), the rule for an ended session, the build name, a notice when the server refuses a range, a throttled link for benches |
-| `src/engine/` | The engine: containers (Matroska, MP4), remux, Media Source handling, byte source, audio |
+| `src/relay.ts` | The short way to plug in a lighter version and another player, see [`docs/RELAYS.md`](docs/RELAYS.md) |
+| `src/engine/` | The engine: containers (Matroska and WebM, MP4 and MOV), remux, Media Source handling, byte source, audio |
 | `src/engine/{truehd,ac3dts,aac}/` | The WebAssembly decoders (FFmpeg) and the worker that runs them |
 | `src/support/` | Dependency-free modules the engine uses: browser engine detection, network state, link measurement, audio track choice |
 | `examples/` | Integration examples, type-checked and tested with the engine |
@@ -75,8 +79,8 @@ try {
 ```
 
 This is the shortest form. [`examples/player.ts`](examples/player.ts) is the one to copy: it also reopens after a loss, tells a
-refused file from a lost network, and changes audio track. The lighter version for slow connections is off unless you
-ask for it: [`examples/slow-connection.ts`](examples/slow-connection.ts).
+refused file from a lost network, changes audio track and shows image subtitles. The lighter version for slow connections is off unless you
+ask for it. Both plug in through one small object: [`docs/RELAYS.md`](docs/RELAYS.md).
 
 Three rules of the contract, all shown in [`test-page/index.html`](test-page/index.html):
 

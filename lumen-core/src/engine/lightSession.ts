@@ -5,8 +5,8 @@ import { readCounted } from "../support/slowLink";
 import { diagArriving, diagRequest, diagRequestFailed, type Arriving } from "./playbackDiagnosis";
 
 /**
- * Une version allégée de Jellyfin, tirée par la page : la liste, l'en-tête et les segments, chacun demandé quand nous
- * le voulons. Le **segment** d'abord, l'en-tête ensuite : l'en-tête demandé seul fait partir ffmpeg au début du film.
+ * Une version allégée du serveur, tirée par la page : la liste, l'en-tête et les segments, chacun demandé quand nous
+ * le voulons. Le **segment** d'abord, l'en-tête ensuite : chez Jellyfin, l'en-tête demandé seul fait partir ffmpeg au début du film.
  */
 
 const RETRY_MS = [500, 1000, 2000];
@@ -172,7 +172,7 @@ function wireBytes(res: Response, unpacked: number): number {
   return entry?.encodedBodySize || Math.round(unpacked * UNPACKED_SHARE);
 }
 
-/** `headersOnly` : Jellyfin ne répond qu'une fois le segment produit — savoir qu'il l'est ne coûte pas ses octets au lien. */
+/** `headersOnly` : le serveur ne répond qu'une fois le segment produit — savoir qu'il l'est ne coûte pas ses octets au lien. */
 async function fetchBytes(url: string, signal: AbortSignal, headersOnly = false, onRate?: (bps: number) => void): Promise<Uint8Array> {
   for (let attempt = 0; ; attempt++) {
     const sentAt = performance.now();

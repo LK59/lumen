@@ -65,14 +65,14 @@ const CROWDED_MS = 3_000;
 /** Plus tôt, un creux de cinq secondes coupait l'original alors que ses huit secondes d'avance y suffisaient. */
 const CUT_LEAD_S = 3;
 
-/** Une version allégée ouverte chez Jellyfin, et de quoi l'y arrêter. */
+/** Une version allégée ouverte sur le serveur, et de quoi l'y arrêter. */
 export interface Negotiated {
   manifestUrl: string;
   stop: () => void;
 }
 
 export interface FluidHost {
-  /** Demande cette version à Jellyfin. La seule chose que chaque installation fait à sa façon ; lève si elle ne l'a pas. */
+  /** Demande cette version au serveur. La seule chose que chaque installation fait à sa façon ; lève si elle ne l'a pas. */
   negotiate(step: LighterStep, at: number, sound: { codec: string; copied: boolean } | null, signal: AbortSignal): Promise<Negotiated>;
   playback(): RemuxPlayback | null;
   video(): HTMLVideoElement | null;
@@ -119,7 +119,7 @@ export interface FluidLive {
   /** Ce que le lien porte en ce moment, avant même que cela se voie ; `null` : l'original. */
   loading: { step: LighterStep; bps: number } | null;
   next: FluidNext | null;
-  /** Jellyfin encode pour cette lecture, à l'écran ou d'avance. */
+  /** Le serveur encode pour cette lecture, à l'écran ou d'avance. */
   encoding: boolean;
 }
 export type FluidNext =
@@ -1054,7 +1054,7 @@ export class FluidSwitch {
   // ——— changer de piste ———
 
   /**
-   * Le spectateur change de piste pendant une version allégée : la même version est demandée à Jellyfin avec l'autre son, puis la source
+   * Le spectateur change de piste pendant une version allégée : la même version est demandée au serveur avec l'autre son, puis la source
    * est refaite dessus. L'image reste jusque-là, sur ce qui est déjà chargé. Avant, le film passait au lecteur serveur : sur iPhone, la
    * page se rechargeait, vingt secondes sans image (28/12/2026). L'original, lui, prendra cette piste à l'essai du retour.
    */

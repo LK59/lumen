@@ -2,7 +2,7 @@
 
 It lets the Jellyfin web client play files **as they are**: the browser remuxes them and decodes the audio
 itself (`lumen-core`), and the server only sends bytes. A file Lumen cannot play is played as before, by the web
-client's regular player.
+client's regular player. The formats are in [What it can play](../README.md#what-it-can-play).
 
 Two parts:
 
@@ -82,7 +82,8 @@ tried), and `setup` prepares a fresh server: this is how each Jellyfin version i
 - Checked on Jellyfin **10.10.7, 10.11.11, 12.0, 12.2 and 12.4**. The bridge relies on the internals of the web
   client's video player; with a version where that player can no longer be extended, Lumen turns itself off,
   says so in the console, and the web client plays alone.
-- Subtitles are the web client's own: for a track of the file, the server extracts it on demand. Text subtitles
+- Subtitles are the web client's own, image subtitles included: for a track of the file, the server extracts it on demand.
+  The engine's own `ImageSubtitles` is not used here. Text subtitles
   are aligned with the picture; ASS and PGS lead it by about 0.2 s.
 - The lighter version has been checked in Chromium and Firefox only. In Safari, going to stereo sound and back rebuilds the
   player's source, with a short visible cut that has not been tried on a real device yet. Another audio track arrives through the lighter
