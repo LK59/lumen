@@ -7,6 +7,26 @@ E-AC-3, FLAC) in WebAssembly. The video is never re-encoded, and the server only
 It is the engine of [Laterna for Jellyfin](https://github.com/LK59/laterna) and of the
 [Lumen for Jellyfin](https://github.com/LK59/lumen) plugin. It needs neither of them, nor Jellyfin.
 
+**[Try it in your browser](https://laterna.fr/en/lumen/demo/)** with a film of yours: the file stays on your device.
+
+## What it handles, and what stays yours
+
+| Lumen | Your application |
+|---|---|
+| Reading MKV and MP4 by byte ranges, from a URL or from a local file | The controls and the menus |
+| Seeks that land on the requested second | The position to resume from |
+| Listing and changing audio tracks, 5.1 and 7.1 included | Reopening after a loss ([ready to copy](https://github.com/LK59/lumen/blob/main/lumen-core/examples/player.ts)) |
+| Text subtitles, in the file (SRT, and ASS as plain text) or beside it | Drawing the lines; image subtitles (PGS, VobSub) |
+| HDR10 and Dolby Vision, where the browser accepts them | Another player for the files it declines |
+| Buffers sized for each browser, iPhone included | |
+| Network cuts, damaged files, and an optional lighter version on slow links | |
+
+It is used every day: from September to December 2026 it played nearly 1,300 films and episodes in Laterna, more than 890 hours,
+on about 50 devices in Safari, Chrome, Firefox and Edge.
+
+The first playback loads about 490 KB of script. The decoders are separate, 0.5 to 1 MB each, and load only when a file needs
+them (or ahead, if you call `warmPlayerDecoders`).
+
 ## Five-minute guide
 
 **1. Install it.**
@@ -42,11 +62,13 @@ try {
 }
 ```
 
-**4. Know the three rules.**
+A file picked by the viewer plays the same way: pass `streamUrl: URL.createObjectURL(file)` and `knownSize: file.size`.
+
+**4. Know the rules.**
 
 - Seek with `playback.seek(seconds)`, not with `video.currentTime`.
 - `playback.requestAudioTrack(n)` may answer `"rebuild"`: destroy the playback and open again with `audioTrackNumber: n`.
-- Call `playback.destroy()` before you open another file.
+- Call `playback.destroy()` before you open another file. One playback at a time per page.
 
 **5. Take the complete host.** [`examples/player.ts`](https://github.com/LK59/lumen/blob/main/lumen-core/examples/player.ts),
 also in this package, reopens after a loss, tells a refused file from a lost network, and changes audio track. Copy it.
@@ -57,14 +79,16 @@ A lighter version for slow connections exists too. It is an option, off by defau
 ## Bundlers
 
 Nothing to configure in Vite or webpack 5: both were tried, in development for Vite and in production for both. The engine loads
-its decoders by URL, relative to its own module, so without a bundler serve the `dist/` folder whole and flat.
+its decoders by URL, relative to its own module, so without a bundler serve the `dist/` folder whole and flat. Its `.mjs`
+files must be sent as `text/javascript`: some nginx images do not know the extension, and browsers then refuse them.
 
 With a Content Security Policy, decoding audio needs `worker-src blob:` and `script-src 'wasm-unsafe-eval'`.
 
 ## What it plays
 
 The browser decodes the video, so the browser decides: H.264, HEVC and AV1 where it accepts them, HDR10 and Dolby Vision
-included. Anything else is refused with a reason, before playback starts, for your other player to take over. The message
+included. Anything else is refused with a reason, before playback starts, for your other player to take over: AVI, MPEG-TS and
+fragmented MP4 files, VP9 and MPEG-2 video, MP3, MP2, Vorbis and PCM sound. The message
 is in French: keep it for your logs, and decide on its code. The
 [full table](https://github.com/LK59/lumen#what-it-can-play) and the
 [engine reference](https://github.com/LK59/lumen/blob/main/lumen-core/docs/ENGINE.md) have the details.

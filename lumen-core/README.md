@@ -5,7 +5,7 @@ remuxes it into fragmented MP4 for Media Source Extensions in the browser, and d
 cannot play (TrueHD, DTS, AC-3, FLAC and others, in WebAssembly) before re-encoding it with the browser's own
 `AudioEncoder`. The server only sends bytes.
 
-To use it in a project: `npm install @lk59/lumen-core`, then the [five-minute guide](npm-readme.md). This page is for working on
+To see it play a file of yours: [the demo](https://laterna.fr/en/lumen/demo/). To use it in a project: `npm install @lk59/lumen-core`, then the [five-minute guide](npm-readme.md). This page is for working on
 the engine itself.
 
 It knows nothing about the application hosting it. What it asks of its host is in [`src/host.ts`](src/host.ts).

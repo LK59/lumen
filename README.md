@@ -8,6 +8,9 @@
 Lumen is the playback engine of [Laterna](https://github.com/LK59/laterna), plugged into the Jellyfin web client.
 How the engine is built is told on [laterna.fr](https://laterna.fr/en/lumen/).
 
+**Building your own player?** The engine does not need Jellyfin: [try it in your browser](https://laterna.fr/en/lumen/demo/) with
+a file of yours, then [`npm install @lk59/lumen-core`](#use-the-engine-in-your-own-application).
+
 Most libraries are MKV, and most browsers do not take Matroska in a `<video>` element. So when the Jellyfin web
 client plays such a file, the server runs ffmpeg to repackage it, even when the browser could decode the video as
 it is. Often the audio has to be transcoded too: no browser decodes DTS or TrueHD, and only some play AC-3 and
@@ -77,9 +80,9 @@ test suite of the same size. The [engine reference](lumen-core/docs/ENGINE.md) d
 measurement behind each rule.
 
 The engine is not new. It comes from [Laterna](https://github.com/LK59/laterna), a self-hosted cinema front end
-for Jellyfin, where it is the player. From September to early December 2026 it played there nearly 2,900
-sessions of 337 films and 82 series (over 1,000 films and episodes) for 24 viewers on about 50 devices, more
-than 670 hours of viewing: on iPhone, iPad, Mac, Windows, Android and Linux, in Safari, Chrome, Firefox and
+for Jellyfin, where it is the player. From September to the end of December 2026 it played there more than
+3,400 sessions of 379 films and 88 series (nearly 1,300 films and episodes) for 24 viewers on about 50 devices,
+more than 890 hours of viewing: on iPhone, iPad, Mac, Windows, Android and Linux, in Safari, Chrome, Firefox and
 Edge. These figures count only the sessions this engine played, not those Laterna handed to the server.
 
 On the viewer's device it stays light:
