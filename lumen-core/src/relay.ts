@@ -6,7 +6,7 @@
 //
 // Une couche, pas un mécanisme : les décisions restent à `FluidSwitch` et à `probePlaybackPath`, qui s'emploient toujours seuls.
 import { noteCopyWorked, takeCopyRefusal } from "./engine/copyRefusal";
-import { errorCode, type ErrorCode } from "./engine/errorCode";
+import { errorCode, withCode, type ErrorCode } from "./engine/errorCode";
 import { FluidSwitch, LightUnfit, type FluidState } from "./engine/fluidSwitch";
 import { lighterAudioBps, lighterMaxWidth } from "./engine/lighter";
 import { diagBegin, diagEnd, diagLinkMeasure } from "./engine/playbackDiagnosis";
@@ -162,7 +162,7 @@ export interface RelayedOptions extends Omit<RemuxPlaybackOptions, "fluid" | "on
   relay: PlaybackRelay;
   /**
    * Demandé avant `fallback`, tout étant déjà libéré. `true` : l'application rouvre elle-même (`failure.canReopen` le conseille), et
-   * `fallback` n'est pas appelée. Absent : tout échec va à `fallback`.
+   * `fallback` n'est pas appelée. Absent : tout échec va à `fallback`. `false` sans `fallback` : une ouverture rejette.
    */
   recover?: (failure: PlaybackFailure) => boolean;
   /** Celui du moteur, appelé comme sans relais, avant `recover` et `fallback`. */
@@ -172,7 +172,7 @@ export interface RelayedOptions extends Omit<RemuxPlaybackOptions, "fluid" | "on
 export interface RelayedPlayback {
   /**
    * La lecture attachée à l'élément, ou `null` : arrêtée en route, reprise par `recover` ou passée à `fallback`. Rejette avec le
-   * refus du moteur quand ni l'un ni l'autre n'existe. L'application appelle `video.play()`, après `openingHold()`.
+   * refus du moteur quand personne ne l'a pris. L'application appelle `video.play()`, après `openingHold()`.
    */
   playback: Promise<RemuxPlayback | null>;
   /** Arrête tout, ouverture et encodage compris. À appeler à la place de `playback.destroy()`. */
@@ -191,6 +191,11 @@ export function openWithRelay(options: RelayedOptions): RelayedPlayback {
   let unfollow = () => {};
   let over = false;
   let pictured = false;
+  /**
+   * Le refus d'une ouverture que ni `recover` (il a répondu `false`) ni `fallback` (absent) n'a pris. Perdu, `playback` valait
+   * `null` : l'application croyait le fichier repris par quelqu'un, devant un écran noir (29/12/2026).
+   */
+  let untaken: { error: unknown } | null = null;
   const onPlaying = () => {
     pictured = true;
     noteCopyWorked();
@@ -213,10 +218,17 @@ export function openWithRelay(options: RelayedOptions): RelayedPlayback {
     subtitle: pick(playback?.subtitleTracks ?? [], playback?.currentSubtitleTrack),
     canReopen,
   });
-  const end = (failure: PlaybackFailure, mayRecover: boolean) => {
+  /** Rend si quelqu'un a pris la suite. */
+  const end = (failure: PlaybackFailure, mayRecover: boolean): boolean => {
     stop();
-    if (mayRecover && recover?.(failure)) return;
+    if (mayRecover && recover?.(failure)) return true;
     relay.fallback?.(failure);
+    return relay.fallback !== undefined;
+  };
+  /** Arrêtée : `null`, sauf un refus que personne n'a pris. */
+  const ended = (): null => {
+    if (untaken) throw untaken.error;
+    return null;
   };
   const handled = recover !== undefined || relay.fallback !== undefined;
 
@@ -233,13 +245,14 @@ export function openWithRelay(options: RelayedOptions): RelayedPlayback {
           onError?.(message, kind, facts, code);
           if (over || !handled) return;
           const useless = facts?.unreadableZone === true || facts?.rebuildUseless === true;
-          end(describe(code ?? (kind === "network" ? "network" : "unknown"), message, refusedCopy(message) || !useless), true);
+          const why = code ?? (kind === "network" ? "network" : "unknown");
+          if (!end(describe(why, message, refusedCopy(message) || !useless), true)) untaken = { error: withCode(why, new Error(message)) };
         },
       });
       await starting.get(video);
       if (over) {
         probe.discard();
-        return null;
+        return ended();
       }
       video.addEventListener("playing", onPlaying, { once: true });
       const started = probe.start(video);
@@ -247,19 +260,19 @@ export function openWithRelay(options: RelayedOptions): RelayedPlayback {
       const ready = await started;
       if (over) {
         ready.destroy();
-        return null;
+        return ended();
       }
       playback = ready;
       if (relay.lighter) unfollow = followLighter(ready, { video, lighter: (request, signal) => relay.lighter!(request, signal), fileBps, allowed, onSource, log });
       return ready;
     } catch (error) {
-      if (over) return null;
+      if (over) return ended();
       const message = error instanceof Error ? error.message : String(error);
       if (!handled) {
         stop();
         throw error;
       }
-      end(describe(errorCode(error), message, refusedCopy(message)), true);
+      if (!end(describe(errorCode(error), message, refusedCopy(message)), true)) throw error;
       return null;
     }
   };

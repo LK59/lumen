@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/LK59/lumen/main/plugin/logo.png",
     "versions": [
       {
+        "version": "0.1.27.0",
+        "changelog": "Two fixes in the engine, mostly for other apps that use it: a server that answers with fewer bytes than asked no longer blocks a film, and an opening error can no longer get lost. Playback in Jellyfin is otherwise the same as in 0.1.26.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/LK59/lumen/main/releases/lumen_0.1.27.0.zip",
+        "checksum": "fb190aff4e15f3cf99b4baeb1cd7064d",
+        "timestamp": "2026-12-29T15:20:20Z"
+      },
+      {
         "version": "0.1.26.0",
         "changelog": "Documentation only: playback is the same as in 0.1.25. Every option of the engine is now described on one page, included in the npm package.",
         "targetAbi": "10.10.0.0",

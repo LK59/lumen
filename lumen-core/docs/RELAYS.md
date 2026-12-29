@@ -60,7 +60,8 @@ already yours again.
 Many failures are cured by reopening: a phone that took the source back, a decoder that gave up. For those, pass
 `recover: (failure) => boolean`. It is asked first: return `true` and reopen, and `fallback` is not called.
 [`examples/player.ts`](../examples/player.ts) does this, three times at most in three minutes. Without `recover`,
-every failure goes straight to `fallback`.
+every failure goes straight to `fallback`. With `recover` and no `fallback`, returning `false` while the file is opening
+rejects `film.playback` with the engine's error: nobody took it, so you have to.
 
 ## `lighter(request, signal)`
 

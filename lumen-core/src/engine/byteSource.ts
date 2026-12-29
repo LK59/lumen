@@ -918,7 +918,7 @@ export class HttpByteSource implements ByteSource {
     this.silentFrom ??= Date.now();
     let networkFailed = false;
     try {
-      return await this.fetchAttempts(start, end, own, () => {
+      return await this.fetchWhole(start, end, own, () => {
         if (!retrying) {
           retrying = true;
           noteFetchRetrying();
@@ -946,6 +946,42 @@ export class HttpByteSource implements ByteSource {
   networkSilentMs(): number {
     if (this.silentFrom === null) return 0;
     return Math.max(0, Date.now() - Math.max(this.silentFrom, this.silenceFloor));
+  }
+
+  /**
+   * La plage entière, en plusieurs réponses s'il le faut (29/12/2026).
+   *
+   * Un serveur a le droit de rendre moins que demandé, avec un `Content-Range` exact : le protocole `asset:` de Tauri s'arrête à
+   * 1 024 000 octets, sous notre morceau de 1 Mio. Rendu tel quel, le cache le refusait (mauvaise longueur) et la lecture y voyait la
+   * fin du fichier : le même morceau redemandé 820 fois en 50 s, sans image ni erreur. La suite se demande là où la réponse s'arrête ;
+   * la vraie fin du fichier, elle, est celle de `total`, que la première réponse a corrigée (`checkTotal`).
+   */
+  private async fetchWhole(start: number, end: number, own: AbortSignal, noteRetrying: () => void): Promise<Uint8Array> {
+    const first = await this.fetchAttempts(start, end, own, noteRetrying);
+    const missing = (at: number) => at <= Math.min(end, this.total - 1);
+    if (first.byteLength === 0 || !missing(start + first.byteLength)) return first;
+    const parts = [first];
+    let at = start + first.byteLength;
+    while (missing(at)) {
+      let next: Uint8Array;
+      try {
+        next = await this.fetchAttempts(at, end, own, noteRetrying);
+      } catch (error) {
+        // Une taille d'ouverture trop grande, sans `Content-Range` lisible pour la corriger (CORS) : c'était bien la fin.
+        if (errorCode(error) === "file-changed") break;
+        throw error;
+      }
+      if (next.byteLength === 0) break;
+      parts.push(next);
+      at += next.byteLength;
+    }
+    const whole = new Uint8Array(at - start);
+    let written = 0;
+    for (const part of parts) {
+      whole.set(part, written);
+      written += part.byteLength;
+    }
+    return whole;
   }
 
   private async fetchAttempts(start: number, end: number, own: AbortSignal, noteRetrying: () => void): Promise<Uint8Array> {

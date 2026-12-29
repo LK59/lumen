@@ -5,9 +5,9 @@
     <RootNamespace>Lumen.Jellyfin</RootNamespace>
     <AssemblyName>Lumen</AssemblyName>
     <!-- Quatre nombres : Jellyfin compare les versions de plugin ainsi, et nomme le dossier d'après elles. -->
-    <Version>0.1.26.0</Version>
+    <Version>0.1.27.0</Version>
     <!-- Ce que cette version change, en une ligne : repris dans le manifeste du dépôt de plugins. -->
-    <PackageReleaseNotes>Documentation only: playback is the same as in 0.1.25. Every option of the engine is now described on one page, included in the npm package.</PackageReleaseNotes>
+    <PackageReleaseNotes>Two fixes in the engine, mostly for other apps that use it: a server that answers with fewer bytes than asked no longer blocks a film, and an opening error can no longer get lost. Playback in Jellyfin is otherwise the same as in 0.1.26.</PackageReleaseNotes>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

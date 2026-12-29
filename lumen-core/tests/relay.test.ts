@@ -91,6 +91,22 @@ describe("openWithRelay", () => {
     expect(fallback).toHaveBeenCalledTimes(1);
   });
 
+  it("recover qui refuse, sans fallback : l'ouverture rejette au lieu de rendre null", async () => {
+    const refusal = withCode("no-video", new Error("sans image"));
+    engine.probe.mockRejectedValueOnce(refusal);
+    await expect(open({ relay: {}, recover: () => false }).playback).rejects.toBe(refusal);
+    // La même chose dite par `onError`, l'ouverture encore en cours.
+    engine.probe.mockImplementationOnce(async (options: RemuxPlaybackOptions) => {
+      options.onError("perdue", "playback", undefined, "source-lost");
+      return { discard, start: vi.fn() };
+    });
+    await expect(open({ relay: {}, recover: () => false }).playback).rejects.toMatchObject({ code: "source-lost", message: "perdue" });
+    expect(discard).toHaveBeenCalledTimes(1);
+    // `stop` n'est pas un refus, et `recover` qui prend la suite non plus.
+    engine.probe.mockRejectedValueOnce(refusal);
+    expect(await open({ relay: {}, recover: () => true }).playback).toBeNull();
+  });
+
   it("sans fallback ni recover, un refus rejette et une panne ne passe que par onError", async () => {
     const refusal = withCode("no-video", new Error("sans image"));
     engine.probe.mockRejectedValueOnce(refusal);

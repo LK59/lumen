@@ -62,6 +62,50 @@ const chunksAsked = () => [...new Set(asked.map(([from]) => from / CHUNK))].sort
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
 describe("HttpByteSource", () => {
+  describe("un serveur qui rend moins que demandé (le protocole asset: de Tauri, 29/12/2026)", () => {
+    const LIMIT = 1_024_000;
+    const byte = (at: number) => (at * 7 + (at >> 13)) % 251;
+    /** `real` : la vraie taille ; `told` : sans `Content-Range` lisible, comme en CORS sans en-tête exposé. */
+    const shortServer = (real: number, told = true) =>
+      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit & { headers?: Record<string, string> }) => {
+        const [, from, to] = /bytes=(\d+)-(\d+)/.exec(init?.headers?.Range ?? "")!.map(Number);
+        asked.push([from, to]);
+        if (from >= real) return { status: 416, headers: { get: () => null } };
+        const last = Math.min(to, from + LIMIT - 1, real - 1);
+        return {
+          status: 206,
+          headers: { get: (name: string) => (told && name === "Content-Range" ? `bytes ${from}-${last}/${real}` : null) },
+          arrayBuffer: async () => Uint8Array.from({ length: last - from + 1 }, (_, i) => byte(from + i)).buffer,
+        };
+      });
+    const real = 2 * CHUNK + 5000;
+
+    it.each([["annoncé", true], ["sans Content-Range lisible", false]])("%s : les octets exacts, et chaque morceau demandé une fois", async (_, told) => {
+      shortServer(real, told);
+      const source = await HttpByteSource.open("/film", real);
+      const from = CHUNK - 10;
+      const bytes = await source.read(from, CHUNK + 20);
+      expect(bytes.byteLength).toBe(CHUNK + 20);
+      expect(bytes.every((value, i) => value === byte(from + i))).toBe(true);
+      await settle();
+      // Morceaux 0 et 1 en deux réponses, le dernier en une : la suite part de l'octet où la réponse s'arrête.
+      expect(asked.map(([start]) => start).sort((a, b) => a - b)).toEqual([0, LIMIT, CHUNK, CHUNK + LIMIT, 2 * CHUNK]);
+      const before = asked.length;
+      await source.read(0, 100);
+      expect(asked).toHaveLength(before);
+      source.close();
+    });
+
+    it("la vraie fin du fichier reste une fin, même quand la taille d'ouverture était trop grande", async () => {
+      for (const told of [true, false]) {
+        shortServer(CHUNK + 3000, told);
+        const source = await HttpByteSource.open(`/court-${told}`, CHUNK + 9000);
+        expect((await source.read(CHUNK, 9000)).byteLength).toBe(3000);
+        source.close();
+      }
+    });
+  });
+
   it("lue au fil de l'eau pour la bascule fluide, une plage rend les mêmes octets, et rien n'est lu ainsi sans elle", async () => {
     let [streamed, whole] = [0, 0];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit & { headers?: Record<string, string> }) => {

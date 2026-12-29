@@ -156,7 +156,7 @@ Text subtitles need no option: they are always read.
 
 | Option | Type | Default | What it does |
 |---|---|---|---|
-| `recover` | `(failure) => boolean` | none | Asked before `fallback`. Return `true` if you reopen the file yourself. `failure.canReopen` says whether it is worth it |
+| `recover` | `(failure) => boolean` | none | Asked before `fallback`. Return `true` if you reopen the file yourself. `failure.canReopen` says whether it is worth it. `false` without a `fallback`: an opening rejects |
 | `onError` | `(message, kind?, facts?, code?) => void` | none | The raw failure during playback, for a log. `recover` and `fallback` still follow |
 | `onWarning` | `({ code, detail? }) => void` | none | Playback goes on, but something was refused. `noIndexSeek`: this file has no index, so no seeking. `noIndexAudio`: for the same reason, no change of audio track. `audioTrackRefused`: that track did not open, the previous one goes on |
 | `onViable` | `() => void` | none | Early answer, before the opening ends: the browser accepts this file. Not a promise, `fallback` may still come |
