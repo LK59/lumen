@@ -2,7 +2,7 @@
 
 What changes, version by version, for a project that embeds `lumen-core` outside the Jellyfin plugin. Versions are the
 tags of this repository. Only [`src/index.ts`](../src/index.ts) is the contract: anything imported from `src/engine/` or
-`src/support/` directly may change without a line here. To start, copy [`examples/player.ts`](../examples/player.ts).
+`src/support/` directly may change without a line here. To start, copy [`examples/player.ts`](../examples/player.ts); every option is in [`OPTIONS.md`](OPTIONS.md).
 
 **The rule.** Whatever is added for slow connections is an option, off by default, listed here under *New, off by default*.
 Fixes are not options: the ones a host can notice are under *Behaviour*.

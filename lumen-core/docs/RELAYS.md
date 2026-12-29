@@ -7,6 +7,8 @@ one, the other, or both. Leave a function out and the engine behaves exactly as 
 No particular media server is needed. Jellyfin is one possible relay among others: it is what the
 [Lumen for Jellyfin](https://github.com/LK59/lumen) plugin plugs in.
 
+Every other option is in [Every option](OPTIONS.md).
+
 ## Who does what
 
 | | What the engine does | What your application does | What your server does |

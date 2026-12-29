@@ -257,6 +257,7 @@ The Lumen playback engine, `lumen-core`, knows nothing about Jellyfin and needs 
 a playing `<video>` out. Two things stay outside it. A lighter version for slow connections needs a server that encodes, and
 moving to another player belongs to your application. Both plug in through one small object, a
 [relay](lumen-core/docs/RELAYS.md), with an example server in Node and ffmpeg.
+[Every option](lumen-core/docs/OPTIONS.md) is on one page, with code to copy and the rules to give a coding assistant.
 
 | | The engine | Your application | Your server |
 |---|---|---|---|

@@ -76,6 +76,13 @@ for (const name of ["player.ts", "slow-connection.ts"]) {
   writeFileSync(join(OUT, "examples", name), source.replaceAll('"../src/index"', '"@lk59/lumen-core"').replaceAll('from "./player"', 'from "./player.js"'));
 }
 
+// Les options et les relais voyagent avec le paquet : un assistant de code les lit dans node_modules, à la version installée.
+mkdirSync(join(OUT, "docs"));
+for (const name of ["OPTIONS.md", "RELAYS.md"]) {
+  const github = "https://github.com/LK59/lumen/blob/main/lumen-core/";
+  writeFileSync(join(OUT, "docs", name), readFileSync(join("docs", name), "utf8").replaceAll("](ENGINE.md", `](${github}docs/ENGINE.md`).replaceAll("](../examples/lighter-server/", `](${github}examples/lighter-server/`));
+}
+
 writeFileSync(
   join(OUT, "package.json"),
   JSON.stringify(
@@ -92,7 +99,7 @@ writeFileSync(
       exports: { ".": { types: "./types/index.d.ts", default: "./dist/lumen-core.js" }, "./dist/*": "./dist/*", "./package.json": "./package.json" },
       types: "./types/index.d.ts",
       sideEffects: false,
-      files: ["dist", "types", "examples", "licenses", "THIRD-PARTY-NOTICES.md"],
+      files: ["dist", "types", "examples", "docs", "licenses", "THIRD-PARTY-NOTICES.md"],
       // Un nom sous un compte part en privé par défaut, et la publication est refusée.
       publishConfig: { access: "public" },
     },

@@ -81,6 +81,13 @@ when the connection is too slow for the file. Any server that encodes will do; a
 See [Relays](https://github.com/LK59/lumen/blob/main/lumen-core/docs/RELAYS.md) and
 [`examples/slow-connection.ts`](https://github.com/LK59/lumen/blob/main/lumen-core/examples/slow-connection.ts).
 
+**7. Turn on what you need.** Nothing is on by default: language preferences, clearer dialogue, image subtitles, the lighter version and
+the rest are fields you pass at the opening. [Every option](https://github.com/LK59/lumen/blob/main/lumen-core/docs/OPTIONS.md) has its default, its
+effect and code to copy.
+
+**With a coding assistant**, give it that page first: it opens with the rules to follow and the mistakes to avoid. In a project where the
+package is installed, it is also in `node_modules/@lk59/lumen-core/docs/OPTIONS.md` (from version 0.1.26).
+
 ## Bundlers
 
 Nothing to configure in Vite or webpack 5: both were tried, in development for Vite and in production for both. The engine loads
