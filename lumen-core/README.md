@@ -17,6 +17,7 @@ It knows nothing about the application hosting it. What it asks of its host is i
 |---|---|
 | [`npm-readme.md`](npm-readme.md) | The five-minute guide, and the front page of the npm package |
 | [`docs/ENGINE.md`](docs/ENGINE.md) | The technical reference: how each module works, the rule it follows and the measurement behind it, with diagrams of the engine, of one playback, of the audio chain, of a seek and of a loss |
+| [`docs/OPTIONS.md`](docs/OPTIONS.md) | Every option on one page: its default, its range, code to copy, and the rules to give a coding assistant |
 | [`examples/player.ts`](examples/player.ts) | A complete host, ready to copy: open, play, seek, change track, hand over, destroy |
 | [`docs/RELAYS.md`](docs/RELAYS.md) | Plugging in your server (a lighter version on a slow connection) and your other player: who does what, and the HTTP contract |
 | [`examples/slow-connection.ts`](examples/slow-connection.ts) | Optional: the same host with a lighter version on a slow connection |
@@ -34,6 +35,7 @@ It knows nothing about the application hosting it. What it asks of its host is i
 | `src/relay.ts` | The short way to plug in a lighter version and another player, see [`docs/RELAYS.md`](docs/RELAYS.md) |
 | `src/engine/` | The engine: containers (Matroska and WebM, MP4 and MOV), remux, Media Source handling, byte source, audio |
 | `src/engine/{truehd,ac3dts,aac}/` | The WebAssembly decoders (FFmpeg) and the worker that runs them |
+| `src/engine/pgs/` | Image subtitles (PGS and VobSub): reading, decoding, placement |
 | `src/support/` | Dependency-free modules the engine uses: browser engine detection, network state, link measurement, audio track choice |
 | `examples/` | Integration examples, type-checked and tested with the engine |
 | `tests/` | The test suite (Vitest) and its fixtures |
