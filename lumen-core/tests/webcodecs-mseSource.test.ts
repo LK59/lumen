@@ -451,7 +451,7 @@ describe("playabilityOf", () => {
   it("refuses outright where MediaSource does not exist at all", () => {
     vi.stubGlobal("ManagedMediaSource", undefined);
     vi.stubGlobal("MediaSource", undefined);
-    expect(playabilityOf(PLAN)).toEqual({ ok: false, reason: "Ce navigateur ne propose pas MediaSource." });
+    expect(playabilityOf(PLAN)).toEqual({ ok: false, reason: "Ce navigateur ne propose pas MediaSource.", code: "media-source-missing" });
   });
 });
 

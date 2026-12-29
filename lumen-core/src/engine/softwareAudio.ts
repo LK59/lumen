@@ -11,6 +11,7 @@
 // mediabunny did this from 21/09 to 19/11/2026 — its demuxer and @mediabunny/ac3 and /dts. It was
 // removed once its replacement had been proved identical to the sample on the library (§197).
 
+import { withCode } from "./errorCode";
 import { aacDecoderRouteHere, aacPlan, remapPlanes } from "./aacConfig";
 import { effectivePceAnswer } from "./aacPceProbe";
 import type { ByteSource } from "./byteSource";
@@ -89,7 +90,7 @@ export class SoftwareAudioTrack {
       try {
         track = await (await import("./truehd/truehdAudio")).openTrueHdTrack(source, trackNumber, file);
       } catch (error) {
-        throw new Error(`décodeur TrueHD non chargé (${error instanceof Error ? error.message : "import échoué"})`);
+        throw withCode("audio-conversion-failed", new Error(`décodeur TrueHD non chargé (${error instanceof Error ? error.message : "import échoué"})`));
       }
       lastTrueHdThread = { thread: track.thread, ...(track.workerRefusal !== undefined ? { workerRefusal: track.workerRefusal } : {}) };
       return new SoftwareAudioTrack(track.samples, track.format, () => track.close());
@@ -119,7 +120,7 @@ export class SoftwareAudioTrack {
     try {
       track = await (await import("./aac/aacWasmAudio")).openWasmAacTrack(source, trackNumber, file);
     } catch (error) {
-      throw new Error(`décodeur AAC non chargé (${error instanceof Error ? error.message : "import échoué"})`);
+      throw withCode("audio-conversion-failed", new Error(`décodeur AAC non chargé (${error instanceof Error ? error.message : "import échoué"})`));
     }
     lastAacRoute = "wasm-decode";
     const { channels, rows } = aacShaping(file, trackNumber, track.format.numberOfChannels, true) ?? { channels: track.format.numberOfChannels, rows: null };
@@ -149,12 +150,12 @@ export class SoftwareAudioTrack {
    * nécessaire : c'est son en-tête et son index qui servent — on ne les relit jamais.
    */
   private static async openOwn(source: ByteSource, trackNumber: number, codecId: string | undefined, file?: MatroskaFile): Promise<SoftwareAudioTrack> {
-    if (!file) throw new Error("décodeur audio non chargé (fichier non lu)");
+    if (!file) throw withCode("audio-conversion-failed", new Error("décodeur audio non chargé (fichier non lu)"));
     let own;
     try {
       own = await (await import("./ownAudio")).openOwnAudioTrack(source, file, trackNumber);
     } catch (error) {
-      throw new Error(`décodeur audio non chargé (${error instanceof Error ? error.message : "import échoué"})`);
+      throw withCode("audio-conversion-failed", new Error(`décodeur audio non chargé (${error instanceof Error ? error.message : "import échoué"})`));
     }
     return SoftwareAudioTrack.fromOwn(own, codecId, file, trackNumber);
   }

@@ -1,6 +1,7 @@
 // Ce que `MseSource` promet à son hôte : les rappels, les faits de reprise pour la ligne `stop`, et
 // la zone illisible (§93). Sortis de mseSource.ts, qui les réexporte.
 
+import type { ErrorCode } from "./errorCode";
 import type { PlayerWarning } from "./playerWarning";
 import type { TrackedCue } from "./remuxer";
 
@@ -41,7 +42,7 @@ export interface MseCallbacks {
    * `facts.rebuildUseless` : rouvrir ce fichier ici ferait la même chose, ou reprendrait le film à zéro (un son qui
    * s'arrête avant l'image et ne se ré-encode pas, un fichier sans index). L'autre lecteur, tout de suite.
    */
-  onError: (message: string, kind?: "network" | "playback", facts?: Record<string, unknown>) => void;
+  onError: (message: string, kind?: "network" | "playback", facts?: Record<string, unknown>, code?: ErrorCode) => void;
   /**
    * Une zone illisible tient la lecture (§93), ou un saut l'a quittée. Prévenu dès que la lecture
    * en avance l'atteint — trente secondes avant la tête, d'ordinaire — pour que l'hôte prépare le

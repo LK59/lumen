@@ -15,6 +15,7 @@
 // pour un Matroska (une zone illisible pour le lecteur principal, `OversizedSample` ailleurs). Le
 // lecteur serveur prend la suite. Mesures sur la bibliothèque, valeurs et méthode : voir les
 // constantes.
+import { withCode } from "./errorCode";
 
 /**
  * Le plus gros échantillon lu d'un tenant — une image, un bloc de son (avec son laçage), un
@@ -73,5 +74,6 @@ export class OversizedSample extends Error {
         : `Matroska : grappe démesurée (plus de ${mebibytes(MAX_CLUSTER_BYTES)} de blocs à l'octet ${Math.round(byteOffset)}) — refusée par ce lecteur.`
     );
     this.name = "OversizedSample";
+    withCode("container-invalid", this);
   }
 }

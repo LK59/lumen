@@ -18,6 +18,7 @@
 // échantillon, à l'octet près ; le reste se lit à la demande, par plages, comme les grappes d'un
 // Matroska.
 
+import { withCode, type ErrorCode } from "./errorCode";
 import type { ByteSource } from "./byteSource";
 import type { CuePoint, MatroskaFile, MatroskaTrack, MediaSample, TrackColour } from "./matroska";
 import { trace } from "./trace";
@@ -63,7 +64,12 @@ export interface Mp4Index {
 }
 
 /** Ce qui fait échouer un MP4 que ce lecteur ne sait pas lire — et part au lecteur serveur. */
-export class Mp4Refusal extends Error {}
+export class Mp4Refusal extends Error {
+  constructor(message: string, code: ErrorCode = "container-invalid") {
+    super(message);
+    withCode(code, this);
+  }
+}
 
 /** L'avance d'une première image qu'on tolère : deux images de réordonnancement mal compensées, pas une coupe. */
 const MAX_LEAD_IN_US = 100_000;
@@ -898,7 +904,7 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
   const top = await topLevel(source);
   const moovBox = top.find((b) => b.type === "moov");
   if (top.some((b) => b.type === "moof")) {
-    throw new Mp4Refusal("MP4 fragmenté : non pris en charge par ce lecteur.");
+    throw new Mp4Refusal("MP4 fragmenté : non pris en charge par ce lecteur.", "container-unsupported");
   }
   if (!moovBox) throw new Mp4Refusal("MP4 sans description (boîte moov introuvable).");
 
@@ -913,7 +919,7 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
   const moov: Box = { type: "moov", start: 0, body: moovBox.body - moovBox.start, end: bytes.length };
   const dv = view(bytes);
 
-  if (child(bytes, moov, "mvex")) throw new Mp4Refusal("MP4 fragmenté : non pris en charge par ce lecteur.");
+  if (child(bytes, moov, "mvex")) throw new Mp4Refusal("MP4 fragmenté : non pris en charge par ce lecteur.", "container-unsupported");
 
   const mvhd = child(bytes, moov, "mvhd");
   let movieTimescale = 1000;
@@ -952,7 +958,7 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
   if (withSamples.length === 0) {
     // Des pistes et aucun échantillon : c'est la forme d'un MP4 fragmenté dont on n'aurait pas vu
     // les `moof` — ou d'un fichier vide. Dans les deux cas, rien à lire ici.
-    throw new Mp4Refusal("MP4 fragmenté : non pris en charge par ce lecteur.");
+    throw new Mp4Refusal("MP4 fragmenté : non pris en charge par ce lecteur.", "container-unsupported");
   }
 
   /**
@@ -1002,7 +1008,7 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
   // négatif — écrit quand même, il valait dix-huit milliards de milliards (24/12/2026). Décaler tout le
   // fichier fausserait les sous-titres et la reprise ; le lecteur ordinaire, lui, suit la liste.
   if (cues.length > 0 && cues[0].timeUs < -MAX_LEAD_IN_US) {
-    throw new Mp4Refusal(`MP4 : ${(-cues[0].timeUs / 1e6).toFixed(1)} s d'images avant le début du film (coupe sans ré-encodage) — refusé par ce lecteur.`);
+    throw new Mp4Refusal(`MP4 : ${(-cues[0].timeUs / 1e6).toFixed(1)} s d'images avant le début du film (coupe sans ré-encodage) — refusé par ce lecteur.`, "container-unsupported");
   }
 
   let firstOffset = Infinity;

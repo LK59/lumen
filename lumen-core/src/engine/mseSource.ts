@@ -7,6 +7,7 @@
 // Anything that goes wrong is reported, never worked around silently. A player that quietly falls
 // back leaves you unable to tell a path that works from a path that was never used.
 
+import { errorCode, withCode, type ErrorCode } from "./errorCode";
 import { playerWarning } from "./playerWarning";
 import type { RemuxPlan } from "./remuxer";
 import type { SegmentReader } from "./segmentReader";
@@ -351,7 +352,7 @@ export class MseSource {
     startPaused = false
   ): Promise<MseSource> {
     const Source = sourceConstructor();
-    if (!Source) throw new Error("Ce navigateur ne propose pas MediaSource.");
+    if (!Source) throw withCode("media-source-missing", new Error("Ce navigateur ne propose pas MediaSource."));
 
     const instance = new MseSource(video, remuxer, plan, callbacks, Source);
     instance.startPaused = startPaused;
@@ -681,7 +682,7 @@ export class MseSource {
       this.lossTimer = null;
       if (this.destroyed || this.stuck || this.networkGaveUp || this.lossSaid) return;
       this.lossSaid = true;
-      this.callbacks.onError(`${detail} ${this.elementState()}`, "playback");
+      this.callbacks.onError(`${detail} ${this.elementState()}`, "playback", undefined, this.decodeFailed ? "decode-failed" : "source-lost");
     }, LOSS_SETTLE_MS);
   }
 
@@ -1124,8 +1125,9 @@ export class MseSource {
           // retenait rien avant même d'avoir atteint la cible (relu le 24/09/2026). La lecture
           // d'avance est bornée par le remultiplexeur ; au-delà de la cible, la garde reprend.
         } else if (++fruitless >= FRUITLESS_APPENDS) {
-          throw new Error(
-            `Le navigateur n'a rien retenu des ${FRUITLESS_APPENDS} segments qui lui ont été envoyés. ${this.elementState()}`
+          throw withCode(
+            "media-refused",
+            new Error(`Le navigateur n'a rien retenu des ${FRUITLESS_APPENDS} segments qui lui ont été envoyés. ${this.elementState()}`)
           );
         }
 
@@ -1227,7 +1229,7 @@ export class MseSource {
       // seconde reconstruction par-dessus la première.
       if (this.stuck) return;
       const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-      this.callbacks.onError(`${detail} ${this.elementState()}`, isNetworkFailure(error) ? "network" : "playback");
+      this.callbacks.onError(`${detail} ${this.elementState()}`, isNetworkFailure(error) ? "network" : "playback", undefined, this.codeOf(error));
     }
   }
 
@@ -1249,7 +1251,7 @@ export class MseSource {
       if (!this.ended) return false;
       this.soundGivenUp = true;
       trace("le son s'arrête avant l'image, et la piste ne se ré-encode pas ici — la main au lecteur ordinaire");
-      this.callbacks.onError(`le son s'arrête avant l'image ${this.elementState()}`, "playback", { rebuildUseless: true });
+      this.callbacks.onError(`le son s'arrête avant l'image ${this.elementState()}`, "playback", { rebuildUseless: true }, "sound-ends-early");
       return true;
     }
     this.remuxer.rememberMissingSound();
@@ -1632,7 +1634,7 @@ export class MseSource {
           return;
         }
         if (this.stuck) return;
-        this.callbacks.onError(`${detail} ${this.elementState()}`, isNetworkFailure(error) ? "network" : "playback");
+        this.callbacks.onError(`${detail} ${this.elementState()}`, isNetworkFailure(error) ? "network" : "playback", undefined, this.codeOf(error));
       });
     return this.pending;
   }
@@ -2217,7 +2219,7 @@ export class MseSource {
     // saurait la reprendre qu'en relisant tout : le lecteur ordinaire prend la suite.
     if (!this.remuxer.seekable) {
       if (!this.remuxer.diagnostics().transcodedAudio) void this.fill();
-      else this.callbacks.onError(`fichier sans index : le son ne se reprend pas après une coupure réseau ${this.elementState()}`, "playback", { rebuildUseless: true });
+      else this.callbacks.onError(`fichier sans index : le son ne se reprend pas après une coupure réseau ${this.elementState()}`, "playback", { rebuildUseless: true }, "no-index");
       return;
     }
     // `readUpTo` est déjà sur l'horloge du fichier : lui retirer le décalage repartait du groupe
@@ -2259,7 +2261,7 @@ export class MseSource {
     this.networkRetryTimer = null;
     const why = `coupure réseau : aucun octet reçu depuis ${Math.round(silent / 1000)} s`;
     trace(`${why} — la main passe à l'hôte`);
-    this.callbacks.onError(`${why} ${this.elementState()}`, "network");
+    this.callbacks.onError(`${why} ${this.elementState()}`, "network", undefined, "network");
   }
 
   private networkSilentMs(): number {
@@ -2634,7 +2636,9 @@ export class MseSource {
     trace(`reprise impossible ici à ${at.toFixed(1)} s — reconstruction demandée ${this.elementState()}`);
     this.callbacks.onError(
       `lecture bloquée à ${at.toFixed(1)} s après ${this.ladder.recoveries} reprises ${this.elementState()}`,
-      "playback"
+      "playback",
+      undefined,
+      "playback-stuck"
     );
   }
 
@@ -2656,6 +2660,16 @@ export class MseSource {
       evictions: this.evictions,
       evictionsAhead: this.evictionsAhead,
     };
+  }
+
+  /** L'élément dit que son décodeur a échoué (MEDIA_ERR_DECODE), et non que la source lui a manqué. */
+  private get decodeFailed(): boolean {
+    return this.video.error?.code === 3;
+  }
+
+  /** Le code d'une panne d'envoi ou de saut : le sien, sinon ce que l'élément sait de plus que l'erreur. */
+  private codeOf(error: unknown): ErrorCode {
+    return errorCode(error, this.decodeFailed ? "decode-failed" : "media-refused");
   }
 
   /**

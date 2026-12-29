@@ -93,6 +93,6 @@ export class UnreadableZoneHold {
       resumeAt: Math.round(resumeAt * 1000) / 1000,
       at: Math.round(head * 10) / 10,
       ...(zone.resumeAfter !== null ? { resumeAfter: Math.round(zone.resumeAfter * 10) / 10 } : {}),
-    });
+    }, "unreadable-zone");
   }
 }

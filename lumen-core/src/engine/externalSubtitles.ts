@@ -1,3 +1,4 @@
+import { withCode } from "./errorCode";
 import { simultaneousText, stripSubtitleMarkup } from "./subtitleMarkup";
 import type { SubtitleCue } from "./subtitleMarkup";
 import type { PlayerTrack } from "./playerTrack";
@@ -146,7 +147,7 @@ export class ExternalSubtitleTrack {
 
   static async load(source: ExternalSubtitleSource, signal?: AbortSignal): Promise<ExternalSubtitleTrack> {
     const res = await fetch(source.url, withHostHeaders({ signal }));
-    if (!res.ok) throw new Error(`sous-titres indisponibles (${res.status})`);
+    if (!res.ok) throw withCode("server-refused", new Error(`sous-titres indisponibles (${res.status})`));
     return new ExternalSubtitleTrack(source.id, parseSubtitles(await res.text()));
   }
 

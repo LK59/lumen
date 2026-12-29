@@ -5,9 +5,9 @@
     <RootNamespace>Lumen.Jellyfin</RootNamespace>
     <AssemblyName>Lumen</AssemblyName>
     <!-- Quatre nombres : Jellyfin compare les versions de plugin ainsi, et nomme le dossier d'après elles. -->
-    <Version>0.1.23.0</Version>
+    <Version>0.1.24.0</Version>
     <!-- Ce que cette version change, en une ligne : repris dans le manifeste du dépôt de plugins. -->
-    <PackageReleaseNotes>With the lighter version on slow connections (beta, off by default), another audio track now arrives without reopening the file, and a film opened on a very weak connection starts sooner. A thin line at the top shows when a chosen audio track is on its way.</PackageReleaseNotes>
+    <PackageReleaseNotes>When Lumen declines a file, the browser console and the playback log now say why in plain English, with a stable code. Playback itself does not change.</PackageReleaseNotes>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

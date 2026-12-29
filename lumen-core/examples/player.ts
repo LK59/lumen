@@ -3,17 +3,19 @@
 //
 //   configureHost({ build: "my-app 1.2.0", requestHeaders: () => ({ Authorization: `Bearer ${token()}` }) }); // once per page
 //
-//   const player = new FilmPlayer({ video, streamUrl: "/files/42", handOver: (why, message, at) => { /* see HandOver */ } });
+//   const player = new FilmPlayer({ video, streamUrl: "/files/42", handOver: (why, message, at, code) => { /* see HandOver */ } });
 //   await player.open(startSeconds);
 //   player.audioTracks; player.changeAudio(3); player.seek(1200); player.destroy();
 //
 // The page must be a secure context (https: or localhost), and the server must honour `Range`.
 import {
+  errorCode,
   NetworkUnavailable,
   notePceCopyWorked,
   probePlaybackPath,
   SessionEnded,
   takePceCopyRefusal,
+  type ErrorCode,
   type PlayerTrack,
   type PlayerWarning,
   type RemuxPlayback,
@@ -31,8 +33,11 @@ export type HandOver = "file" | "network" | "session";
 export interface FilmPlayerOptions {
   video: HTMLVideoElement;
   streamUrl: string;
-  /** Called at most once per `open`, with everything already released: the element is yours again. */
-  handOver: (why: HandOver, message: string, atSeconds: number) => void;
+  /**
+   * Called at most once per `open`, with everything already released: the element is yours again.
+   * `why` is enough to act; `code` lets you tell the viewer more, in your words. `message` is for your logs.
+   */
+  handOver: (why: HandOver, message: string, atSeconds: number, code: ErrorCode) => void;
   /** A code, not a sentence: say it in the viewer's language. */
   onWarning?: (warning: PlayerWarning) => void;
   /** Any other engine option: `knownSize`, `fileVersion`, `audioPreferences`, `pickAudioTrack`… */
@@ -88,7 +93,7 @@ export class FilmPlayer {
   changeAudio(trackNumber: number): void {
     const { playback } = this;
     if (!playback) return;
-    if (!playback.canCarryAudio(trackNumber)) return this.stop("file", "this audio track cannot be played here", playback.position);
+    if (!playback.canCarryAudio(trackNumber)) return this.stop("file", "this audio track cannot be played here", playback.position, "audio-unsupported");
     // "refused" has been explained through `onWarning`, and `null` means there is nothing to do.
     if (playback.requestAudioTrack(trackNumber) !== "rebuild") return;
     void this.load(playback.position, trackNumber, this.paused);
@@ -123,8 +128,8 @@ export class FilmPlayer {
         startPaused: paused,
         ...(audioTrackNumber === undefined ? {} : { audioTrackNumber }),
         onWarning: this.options.onWarning,
-        onError: (message, kind, facts) => {
-          if (current() && !retryDecoded(message)) this.failed(message, kind, facts, startSeconds);
+        onError: (message, kind, facts, code) => {
+          if (current() && !retryDecoded(message)) this.failed(message, kind, facts, startSeconds, code);
         },
       });
       // One `start` at a time on an element: destroying a late one would empty the element under its successor.
@@ -154,15 +159,15 @@ export class FilmPlayer {
       if (!current()) return;
       const message = error instanceof Error ? error.message : String(error);
       if (retryDecoded(message)) return;
-      this.stop(error instanceof SessionEnded ? "session" : error instanceof NetworkUnavailable ? "network" : "file", message, startSeconds);
+      this.stop(error instanceof SessionEnded ? "session" : error instanceof NetworkUnavailable ? "network" : "file", message, startSeconds, errorCode(error));
     }
   }
 
   /** The playback has stopped for good. Reopening at the same place is usually enough. */
-  private failed(message: string, kind: "network" | "playback" | undefined, facts: Record<string, unknown> | undefined, startSeconds: number): void {
+  private failed(message: string, kind: "network" | "playback" | undefined, facts: Record<string, unknown> | undefined, startSeconds: number, code?: ErrorCode): void {
     const at = this.playback?.position ?? startSeconds;
     // The engine knows that reopening would fail again at the same place.
-    if (facts?.unreadableZone === true || facts?.rebuildUseless === true) return this.stop("file", message, at);
+    if (facts?.unreadableZone === true || facts?.rebuildUseless === true) return this.stop("file", message, at, code);
 
     const track = this.playback?.currentAudioTrack ?? undefined;
     const opening = this.opening;
@@ -170,7 +175,7 @@ export class FilmPlayer {
       if (opening !== this.opening) return;
       const now = Date.now();
       this.reopenings = this.reopenings.filter((past) => now - past < REOPENING_WINDOW_MS);
-      if (this.reopenings.length >= MAX_REOPENINGS) return this.stop(kind === "network" ? "network" : "file", message, at);
+      if (this.reopenings.length >= MAX_REOPENINGS) return this.stop(kind === "network" ? "network" : "file", message, at, code);
       this.reopenings.push(now);
       void this.load(at, track, this.paused);
     };
@@ -179,9 +184,9 @@ export class FilmPlayer {
     else reopen();
   }
 
-  private stop(why: HandOver, message: string, atSeconds: number): void {
+  private stop(why: HandOver, message: string, atSeconds: number, code: ErrorCode = "unknown"): void {
     this.destroy();
-    this.options.handOver(why, message, atSeconds);
+    this.options.handOver(why, message, atSeconds, code);
   }
 
   private release(): void {

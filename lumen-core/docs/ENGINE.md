@@ -180,8 +180,8 @@ player.
 before being extracted without any change of behaviour; the benches in `benches/` compare its output with
 the original's, byte for byte. The dates and measurements quoted in this document were taken there unless a
 paragraph says otherwise. The code comments and the trace lines the engine writes are in French, and so are
-the refusal strings quoted below: they are reproduced exactly, because a host or a log reader matches on
-them.
+the refusal strings quoted below: they are reproduced exactly, because log readers match on them. A host decides on the
+[code](#error-codes) that comes with each.
 
 ---
 
@@ -218,9 +218,10 @@ The test page sets `requestHeaders` only, when a token is given.
 | `probePlaybackPath(options)` | Opens the URL, reads the header and decides. Resolves with a `PathProbe`, or **rejects with the reason** this path cannot carry the file. |
 | `PathProbe` | `start(video)` attaches the pipeline to a `<video>` element and resolves with a `RemuxPlayback`; `discard()` releases the connection, the decoder and the encoder for a caller that asked and then changed its mind; `audioTracks` and `audioTrack` give the file's audio tracks in file order and the one the probe opened on, known before `start`. |
 | `RemuxPlayback` | The playing pipeline: `seek(seconds)`, `position`, `audioTracks`, `currentAudioTrack`, `requestAudioTrack(n)`, `canCarryAudio(n)`, `subtitleTracks`, `selectSubtitleTrack(n)`, `subtitleAt(t)`, `openingHold()`, `lost`, `diagnostics`, `destroy()`. |
-| `RemuxPlaybackOptions` | `streamUrl` and `startSeconds` are required, with `onError(message, kind?, facts?)` where `kind` is `"network"` or `"playback"`. Optional: `knownSize` (spares the opening its `HEAD` round trip), `fileVersion` (names the remembered header together with the URL, so a file replaced under the same address is not demuxed with the index of the old one; the bridge passes the media source's ETag), `videoRangeType`, `audioPreferences`, `audioTrackNumber`, `pickAudioTrack`, `onViable`, `startPaused`, `dialogue`, `onWarning`, `onStarting`, `onStall`, `onUnreadableZone`, `disk`, and two that are off unless named: `fluid` (below) and `prepare` (an opening prepared while another player still plays). |
+| `RemuxPlaybackOptions` | `streamUrl` and `startSeconds` are required, with `onError(message, kind?, facts?, code?)` where `kind` is `"network"` or `"playback"` and `code` an `ErrorCode`. Optional: `knownSize` (spares the opening its `HEAD` round trip), `fileVersion` (names the remembered header together with the URL, so a file replaced under the same address is not demuxed with the index of the old one; the bridge passes the media source's ETag), `videoRangeType`, `audioPreferences`, `audioTrackNumber`, `pickAudioTrack`, `onViable`, `startPaused`, `dialogue`, `onWarning`, `onStarting`, `onStall`, `onUnreadableZone`, `disk`, and two that are off unless named: `fluid` (below) and `prepare` (an opening prepared while another player still plays). |
 | `PlayerTrack`, `PlayerWarning`, `DialogueMode`, `TrackPreferences` | Types: a track as a menu sees it, a warning as a code and not a sentence (`noIndexSeek`, `noIndexAudio`, `audioTrackRefused`; the host says it in the viewer's language), the dialogue enhancement mode (`"off"`, `"on"`, `"strong"`), the account's track preferences. See [Track selection](#track-selection). |
 | `NetworkUnavailable`, `SessionEnded` | The two errors that say nothing about the file. See below. |
+| `errorCode(error)`, `ErrorCode` | The stable code of any error the engine rejects with. See [Error codes](#error-codes). |
 | `takePceCopyRefusal(message?)`, `notePceCopyWorked()` | The host's side of one audio rule: an AAC track copied as it is that the browser refuses before the first picture is reopened once, decoded. See [Audio](#audio). |
 | `ExternalSubtitleTrack`, `ExternalSubtitleSource` | Subtitles in a file beside the film. See [Subtitles in the engine](#subtitles-in-the-engine). |
 | `traceText()`, `traceRecent()`, `traceElapsed()` | The journal of an opening, in memory and bounded: every question put to the browser and its answer. |
@@ -290,6 +291,32 @@ kinds must be told apart:
 Neither of the last two says anything about the file, and the bridge does not record a verdict for them.
 During playback the same distinction arrives through `onError(message, kind)`, with `kind` set to
 `"network"` or `"playback"`.
+
+### Error codes
+
+The messages are French sentences, kept to the character because logs are grouped by them. Next to each comes a code that a
+program can rely on: a code may be added, never renamed or given another meaning, so keep a default case. For what
+`probePlaybackPath` and `start` reject with, it is `errorCode(error)`; during playback, it is the fourth argument of `onError`.
+The code says what happened; `kind` and `facts` keep saying what they said.
+
+| Code | What happened | What a host usually does |
+|---|---|---|
+| `container-unsupported`, `container-invalid`, `no-video` | Not an MKV or MP4 this engine reads, a damaged one, or no picture in it | Other player |
+| `video-unsupported`, `dolby-vision-unsupported` | This browser does not play this video | Other player |
+| `audio-unsupported` | This track can be neither copied nor converted here | Another track, or other player |
+| `audio-encoder-missing` | The sound must be converted and the browser has no encoder, often because the page is not on `https:` | Other player |
+| `audio-conversion-failed` | The conversion failed: decoder not loaded (security policy), or a stream it rejects | Other player |
+| `media-source-missing` | No Media Source in this browser | Other player |
+| `media-refused`, `decode-failed` | The browser refused or failed to decode what it said it accepts | Reopen at the same place, then other player |
+| `source-lost`, `playback-stuck` | The system took the source back, or playback no longer advances | Reopen at the same place |
+| `unreadable-zone`, `sound-ends-early`, `no-index` | Reopening would fail again at the same place | Other player |
+| `range-unsupported` | The server does not serve byte ranges | Fix the server |
+| `file-missing`, `file-changed` | The file is gone, or was replaced during playback | Say so; reopen if it changed |
+| `server-refused` | The server answers, and refuses (403, 500…) | Say so, or other player |
+| `network` | The network does not answer | Offer to try again |
+| `session-ended` | Access has ended | Sign-in page |
+| `aborted` | The host cancelled the opening itself | Nothing |
+| `unknown` | Nothing more precise is known | Other player, and keep the message |
 
 Whatever throws during the probe, the byte source is closed before the error is re-thrown. Only the header
 error used to do that; a path choice that threw, or a file with no picture, left the source and its

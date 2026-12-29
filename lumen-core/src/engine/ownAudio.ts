@@ -8,6 +8,7 @@
 //
 // Jusqu'au retrait de mediabunny, ce chemin pouvait aussi nourrir ses décodeurs (les bancs de
 // comparaison) : le son y était identique à l'échantillon près sur la bibliothèque.
+import { withCode } from "./errorCode";
 import type { ByteSource } from "./byteSource";
 import type { MatroskaFile } from "./matroska";
 import {
@@ -308,11 +309,11 @@ export async function openOwnAudioTrack(source: ByteSource, file: MatroskaFile, 
     // vers le décodeur AAC en WebAssembly (softwareAudio.ts), au lieu d'échouer en pleine lecture.
     const Decoder = (globalThis as { AudioDecoder?: typeof AudioDecoder }).AudioDecoder;
     const answer = Decoder ? await Decoder.isConfigSupported(config).catch(() => null) : null;
-    if (!answer?.supported) throw new Error(`le décodeur logiciel refuse ${names.name}`);
+    if (!answer?.supported) throw withCode("audio-conversion-failed", new Error(`le décodeur logiciel refuse ${names.name}`));
     opener = webCodecsOpener(config);
     decoderName = "navigateur";
   } else {
-    throw new Error(`aucun décodeur pour ${names.name}`);
+    throw withCode("audio-conversion-failed", new Error(`aucun décodeur pour ${names.name}`));
   }
   const stats = newAudioDemuxStats();
   if (!decoderName.startsWith("ffmpeg-")) noteLumenFacts({ decoder: decoderName });

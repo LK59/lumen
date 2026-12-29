@@ -9,6 +9,7 @@
 // file: it has to be read out of the first audio frame's own bitstream header. That is 71% of
 // this library, so it is not optional.
 
+import { withCode } from "./errorCode";
 import type { MatroskaTrack, TrackColour } from "./matroska";
 import { box, concat, fourcc, fullBox, u16, u32, u8, zeros } from "./mp4Boxes";
 
@@ -198,7 +199,7 @@ export function videoSampleEntry(
       // MP4 wants, so it is carried across untouched rather than parsed and rebuilt.
       return visualSampleEntry("av01", width, height, concat(box("av1C", codecPrivate), described));
     default:
-      throw new Error(`Codec vidéo non remultiplexable : ${codecId}`);
+      throw withCode("video-unsupported", new Error(`Codec vidéo non remultiplexable : ${codecId}`));
   }
 }
 
@@ -270,7 +271,7 @@ const AC3_SAMPLE_RATES = [48000, 44100, 32000];
  */
 export function dac3(frame: Uint8Array): Uint8Array {
   const reader = new BitReader(frame);
-  if (reader.read(16) !== 0x0b77) throw new Error("Trame AC-3 sans mot de synchronisation.");
+  if (reader.read(16) !== 0x0b77) throw withCode("audio-unsupported", new Error("Trame AC-3 sans mot de synchronisation."));
   reader.skip(16); // crc1
   const fscod = reader.read(2);
   const frmsizecod = reader.read(6);
@@ -305,7 +306,7 @@ export function dac3(frame: Uint8Array): Uint8Array {
  */
 export function dec3(frame: Uint8Array): Uint8Array {
   const reader = new BitReader(frame);
-  if (reader.read(16) !== 0x0b77) throw new Error("Trame E-AC-3 sans mot de synchronisation.");
+  if (reader.read(16) !== 0x0b77) throw withCode("audio-unsupported", new Error("Trame E-AC-3 sans mot de synchronisation."));
   reader.skip(2); // stream type
   reader.skip(3); // substream id
   const frmsiz = reader.read(11);
@@ -486,7 +487,7 @@ export function extractAudioSpecificConfig(bytes: Uint8Array): Uint8Array | null
  * from the version byte and a sample rate off by several orders of magnitude.
  */
 export function dOps(opusHead: Uint8Array): Uint8Array {
-  if (opusHead.length < 19) throw new Error("En-tête Opus trop court.");
+  if (opusHead.length < 19) throw withCode("audio-unsupported", new Error("En-tête Opus trop court."));
   const view = new DataView(opusHead.buffer, opusHead.byteOffset, opusHead.byteLength);
   const channels = opusHead[9];
   const preSkip = view.getUint16(10, true);
@@ -599,32 +600,32 @@ export function audioSampleEntryFor(input: AudioEntryInput): Uint8Array {
   const { codecId, codecPrivate, channels, sampleRate, firstFrame } = input;
   switch (codecId) {
     case "A_AAC":
-      if (!codecPrivate) throw new Error("Piste AAC sans configuration de décodeur.");
+      if (!codecPrivate) throw withCode("audio-unsupported", new Error("Piste AAC sans configuration de décodeur."));
       return audioSampleEntry("mp4a", channels, sampleRate, esds(codecPrivate));
     case "A_FLAC": {
-      if (!codecPrivate) throw new Error("Piste FLAC sans configuration de décodeur.");
+      if (!codecPrivate) throw withCode("audio-unsupported", new Error("Piste FLAC sans configuration de décodeur."));
       const configuration = dfLa(codecPrivate);
-      if (!configuration) throw new Error("Configuration FLAC illisible.");
+      if (!configuration) throw withCode("audio-unsupported", new Error("Configuration FLAC illisible."));
       // La profondeur vient du fichier, jamais d'une valeur par défaut : c'est la seule des deux
       // que le lecteur compare à l'autre.
       return audioSampleEntry("fLaC", channels, sampleRate, configuration, flacBitsPerSample(codecPrivate) ?? 16);
     }
     case "A_AC3":
-      if (!firstFrame) throw new Error("Piste AC-3 sans trame à analyser.");
+      if (!firstFrame) throw withCode("audio-unsupported", new Error("Piste AC-3 sans trame à analyser."));
       return audioSampleEntry("ac-3", channels, sampleRate, dac3(firstFrame));
     case "A_EAC3":
-      if (!firstFrame) throw new Error("Piste E-AC-3 sans trame à analyser.");
+      if (!firstFrame) throw withCode("audio-unsupported", new Error("Piste E-AC-3 sans trame à analyser."));
       return audioSampleEntry("ec-3", channels, sampleRate, dec3(firstFrame));
     case "A_OPUS": {
       // Copié tel quel (DECISIONS.md §66). Le nombre de canaux vient de l'en-tête Opus, comme celui
       // du `dOps` : les deux boîtes se comparent, et l'en-tête Matroska peut dire autre chose. La
       // fréquence est 48 000, toujours — celle de la boîte, quelle que soit la fréquence d'origine
       // (« Encapsulation of Opus in ISO Base Media File Format », entrée `Opus`).
-      if (!isOpusHead(codecPrivate)) throw new Error("Configuration Opus illisible.");
+      if (!isOpusHead(codecPrivate)) throw withCode("audio-unsupported", new Error("Configuration Opus illisible."));
       return opusSampleEntry(codecPrivate, codecPrivate[9], 48000);
     }
     default:
-      throw new Error(`Codec audio non remultiplexable : ${codecId}`);
+      throw withCode("audio-unsupported", new Error(`Codec audio non remultiplexable : ${codecId}`));
   }
 }
 

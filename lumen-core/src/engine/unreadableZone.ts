@@ -13,6 +13,7 @@
 // qu'il reste du film. Elle vaut donc quelle que soit l'origine des octets — réseau, réserve en
 // mémoire, morceaux gardés sur l'appareil : des zéros y sont des données « valides », que seul le
 // parsing peut juger.
+import { withCode } from "./errorCode";
 
 /** Le début stable du motif — ce que le diagnostic « fichier ou appareil » reconnaît. */
 export const UNREADABLE_ZONE_PREFIX = "zone illisible dans le fichier";
@@ -53,6 +54,7 @@ export class UnreadableZone extends Error {
   ) {
     super(unreadableZoneMessage(seconds, byteOffset));
     this.name = "UnreadableZone";
+    withCode("unreadable-zone", this);
   }
 }
 

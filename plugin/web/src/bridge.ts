@@ -23,6 +23,7 @@ import { PlaybackRecorder, transcodeReasonsOf } from "./journal";
 import { lighterStats, negotiateLight, SoundTooHeavy } from "./lighter";
 import { LinkReturn, aheadOf, playsQuietly, startingBps } from "./linkReturn";
 import { PLUGIN_NAME, audioTrackFor, eligible, lumenProfile, streamAddress, televisionClient, type JellyfinItem, type JellyfinMediaSource } from "./rules";
+import { explain } from "./reasons";
 
 type Core = typeof LumenCore;
 type Probe = Awaited<ReturnType<Core["probePlaybackPath"]>>;
@@ -1212,7 +1213,7 @@ function hostFor(state: State, core: Core, item: JellyfinItem) {
 /** Ce que la sonde dit en cours de lecture ; rebranché sur l'ouverture qui la reprend. */
 interface ProbeHooks {
   onWarning: (warning: { code: string; detail?: unknown }) => void;
-  onError: (message: string, kind?: "network" | "playback", facts?: Record<string, unknown>) => void;
+  onError: NonNullable<Parameters<Core["probePlaybackPath"]>[0]["onError"]>;
 }
 
 /**
@@ -1259,7 +1260,7 @@ function ask(state: State, engine: Core, item: JellyfinItem, source: JellyfinMed
       return track;
     },
     onWarning: (warning) => hooks.onWarning(warning),
-    onError: (message, kind, facts) => hooks.onError(message, kind, facts),
+    onError: (...said) => hooks.onError(...said),
     // Réglage éteint : le lecteur est, à l'octet près, celui d'avant.
     fluid: lighterWanted(state, item),
     ...options,
@@ -1320,7 +1321,7 @@ async function check(self: LumenPlayer, item: JellyfinItem, speculate = true): P
     return null;
   }
   const refusal = (error: unknown): Verdict | null => {
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = explain(engine.errorCode(error), error instanceof Error ? error.message : String(error));
     // Un réseau absent ou une session finie ne disent rien du fichier : ce n'est pas un refus à retenir.
     if (error instanceof engine.NetworkUnavailable || error instanceof engine.SessionEnded) {
       log("could not check the file, regular player:", reason);
@@ -1390,9 +1391,9 @@ async function open(self: LumenPlayer, element: HTMLVideoElement, options: Strea
     onWarning: (warning) => log("engine warning:", warning.code, warning.detail ?? ""),
     // Le moteur a épuisé ses reprises sur cette source. On la rouvre à la même position, quelques
     // fois ; au-delà, c'est une erreur de lecture pour jellyfin-web, qui renégocie et transcode.
-    onError: (message, kind, facts) => {
+    onError: (message, kind, facts, code) => {
       if (states.get(self)!.opening !== mine) return;
-      log("the engine gave up:", message);
+      log("the engine gave up:", explain(code ?? "unknown", message));
       // Un passage abîmé du fichier (des octets qui ne sont plus ceux que le conteneur annonce). Le moteur
       // a lu jusqu'à lui et le nomme : rouvrir au même endroit retombe dessus. Ignoré jusqu'au 04/12/2026,
       // ce signal passait pour une perte ordinaire, et le film était rouvert trois fois pour rien avant

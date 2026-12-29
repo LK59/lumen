@@ -231,7 +231,7 @@ Dashboard > Lumen:
   stays on your server and is visible to administrators only.
 
 The browser console also says what Lumen is doing (`[Lumen] ...`), including why it declined a file. The
-messages are in English; the reason the engine gives for declining a file is in French.
+messages are in English; a reason for declining a file comes with a stable code, followed by the engine's own detail in French.
 
 ## Documentation
 

@@ -10,6 +10,7 @@
 // Removed on 2026-09-22 with the in-buffer track change it served: every track change now
 // rebuilds the player.
 
+import type { ErrorCode } from "./errorCode";
 import type { RemuxPlan } from "./remuxer";
 
 export type MediaSourceCtor = typeof MediaSource | typeof ManagedMediaSource;
@@ -45,14 +46,14 @@ export function containerAccepts(mimeType: string): boolean {
 }
 
 /** Whether this browser can play what the remuxer would produce, checked before any work starts. */
-export function playabilityOf(plan: RemuxPlan): { ok: true } | { ok: false; reason: string } {
+export function playabilityOf(plan: RemuxPlan): { ok: true } | { ok: false; reason: string; code: ErrorCode } {
   const Source = sourceConstructor();
-  if (!Source) return { ok: false, reason: "Ce navigateur ne propose pas MediaSource." };
+  if (!Source) return { ok: false, reason: "Ce navigateur ne propose pas MediaSource.", code: "media-source-missing" };
   if (!Source.isTypeSupported(plan.videoMimeType)) {
-    return { ok: false, reason: `Vidéo non prise en charge par ce navigateur : ${plan.videoMimeType}` };
+    return { ok: false, reason: `Vidéo non prise en charge par ce navigateur : ${plan.videoMimeType}`, code: "video-unsupported" };
   }
   if (plan.audioMimeType && !Source.isTypeSupported(plan.audioMimeType)) {
-    return { ok: false, reason: `Audio non pris en charge par ce navigateur : ${plan.audioMimeType}` };
+    return { ok: false, reason: `Audio non pris en charge par ce navigateur : ${plan.audioMimeType}`, code: "audio-unsupported" };
   }
   return { ok: true };
 }

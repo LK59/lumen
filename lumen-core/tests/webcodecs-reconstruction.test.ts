@@ -599,7 +599,7 @@ describe("changer de piste pendant une version allégée", () => {
     expect(onError).not.toHaveBeenCalled();
     opening.mockRejectedValueOnce(new Error("Aucun chemin de lecture disponible"));
     expect(await fluid.stage(() => true)).toBe(false);
-    expect(onError).toHaveBeenCalledWith(expect.stringContaining("Aucun chemin"), "playback");
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining("Aucun chemin"), "playback", undefined, expect.any(String));
   });
 
   it("la piste change encore pendant que l'original s'ouvre : ce qui s'ouvrait est fermé", async () => {

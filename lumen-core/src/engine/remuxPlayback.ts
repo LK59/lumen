@@ -5,6 +5,7 @@
 // public surface of a second player — a WebCodecs engine painting a canvas — so the component
 // could branch once between the two; that engine was removed on 2026-09-24 (docs/lecteur-canvas.md).
 
+import { errorCode, withCode, type ErrorCode } from "./errorCode";
 import { probeDecodingInfo } from "./decodingInfo";
 import type { DialogueMode } from "./dialogueEnhance";
 import { takeLumenFacts } from "./lumenFacts";
@@ -73,7 +74,7 @@ export interface RemuxPlaybackOptions {
   /** Cette lecture pourra changer de source en route (`FluidPort`). Absent : le lecteur d'avant. */
   fluid?: boolean;
   /** `facts` : ce que le relais emporte d'une zone illisible (`facts.unreadableZone`, §93). */
-  onError: (message: string, kind?: "network" | "playback", facts?: Record<string, unknown>) => void;
+  onError: (message: string, kind?: "network" | "playback", facts?: Record<string, unknown>, code?: ErrorCode) => void;
   /** Une zone illisible tient la lecture, ou un saut l'a quittée — voir `MseCallbacks.onUnreadableZone`. */
   onUnreadableZone?: (event: UnreadableZoneEvent) => void;
   onWarning?: (warning: PlayerWarning) => void;
@@ -437,7 +438,7 @@ async function probeOpened(source: ByteSource, options: RemuxPlaybackOptions, li
   );
 
   const videoTrack = file.tracks.find((t) => t.type === "video");
-  if (!videoTrack) throw new Error("Ce fichier ne contient aucune piste vidéo.");
+  if (!videoTrack) throw withCode("no-video", new Error("Ce fichier ne contient aucune piste vidéo."));
   // Ce que le navigateur produira de chaque piste à ré-encoder, demandé avant le choix : le
   // classement compte les canaux livrés (audit P5), et l'écran relira les mêmes réponses.
   await primeAudioDelivery(file);
@@ -616,7 +617,8 @@ export class RemuxPlayback {
       // `AudioTranscoder.close()` are both guarded and idempotent — so it cannot replace the
       // error that names the real reason on screen and in the technical report.
       playback.destroy();
-      throw error;
+      // Le navigateur a refusé un tampon qu'il disait accepter : son erreur à lui ne porte pas de code.
+      throw withCode(errorCode(error, "media-refused"), error);
     }
     return playback;
   }
@@ -767,7 +769,7 @@ export class RemuxPlayback {
     } catch (error) {
       if (this.destroyed || isReadAbandoned(error) || isNetworkFailure(error)) return false;
       // Personne ici n'ouvrira cette piste : sans le dire, le film restait en version allégée jusqu'au bout.
-      this.options.onError(`piste ${audioTrack.number} : ${error instanceof Error ? error.message : String(error)}`, "playback");
+      this.options.onError(`piste ${audioTrack.number} : ${error instanceof Error ? error.message : String(error)}`, "playback", undefined, errorCode(error));
       return false;
     }
     const before = this.destroyed || this.audioTrack !== audioTrack ? null : dual.replaceOriginal(chosen.remuxer, chosen.plan);
@@ -814,7 +816,7 @@ export class RemuxPlayback {
               if (this.destroyed) return;
               this.heldAt ??= next.wantedHead;
               this.mse = null;
-              this.options.onError(`reconstruction impossible : ${error instanceof Error ? error.message : String(error)}`, "playback");
+              this.options.onError(`reconstruction impossible : ${error instanceof Error ? error.message : String(error)}`, "playback", undefined, errorCode(error, "media-refused"));
             })
             .finally(() => (this.reopening = null));
         }

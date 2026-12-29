@@ -9,6 +9,7 @@
 // The half-second of latency this adds is spent ahead of playback, not at it: a segment's audio is
 // produced while the previous one is still being watched.
 
+import { withCode } from "./errorCode";
 import { readingAs } from "./byteSource";
 import { DialogueEnhancer, type DialogueMode } from "./dialogueEnhance";
 import { aacPlan } from "./aacConfig";
@@ -614,7 +615,7 @@ export class AudioTranscoder {
     copiedTrack = false
   ): Promise<AudioTranscoder> {
     const Encoder = (globalThis as { AudioEncoder?: typeof AudioEncoder }).AudioEncoder;
-    if (!Encoder) throw new Error("Ce navigateur ne sait pas encoder de l'audio.");
+    if (!Encoder) throw withCode("audio-encoder-missing", new Error("Ce navigateur ne sait pas encoder de l'audio."));
 
     trace(`transcodage audio : chargement du décodeur ${track.codecId}`);
     // « Améliorer les dialogues » sur un AAC multicanal : le décodeur dont l'ordre est mesuré, partout
@@ -671,7 +672,7 @@ export class AudioTranscoder {
     }
     const plan = await chooseTranscodePlan(sampleRate, wanted);
     // Le décodeur est fermé par `open`, qui attrape tout ce qui sort d'ici en erreur.
-    if (!plan) throw new Error(`Ce navigateur ne sait produire aucun codec audio en ${wanted} canaux.`);
+    if (!plan) throw withCode("audio-encoder-missing", new Error(`Ce navigateur ne sait produire aucun codec audio en ${wanted} canaux.`));
     const target = plan.codec;
     const outChannels = plan.channels;
     // Comparé à ce qui a été *demandé*, pas à ce que la source portait : depuis que la
@@ -703,7 +704,7 @@ export class AudioTranscoder {
       // d'attente par barreau, ce serait une minute de film figé.
       if (attempt.timedOut) break;
     }
-    if (!primed) throw new Error(failure || "L'encodeur audio n'a pas décrit le flux qu'il produit.");
+    if (!primed) throw withCode("audio-conversion-failed", new Error(failure || "L'encodeur audio n'a pas décrit le flux qu'il produit."));
     const { encoder, description, sink, config, firstSeconds } = primed;
     onPrimed(encoder);
 
@@ -861,7 +862,7 @@ export class AudioTranscoder {
    * about where they start.
    */
   async framesUpTo(endSeconds: number): Promise<TranscodedFrame[]> {
-    if (this.failure) throw new Error(this.failure);
+    if (this.failure) throw withCode("audio-conversion-failed", new Error(this.failure));
     if (!this.generator) this.seekTo(0);
 
     // Fed past the boundary rather than flushed at it. A flush is the only way to make a
@@ -880,14 +881,14 @@ export class AudioTranscoder {
       this.noteInput(next.value);
       // Tombé en panne pendant l'attente du décodeur : le vrai motif, pas le « closed codec » de
       // l'`encode` sur un encodeur que WebCodecs a déjà fermé (chasse du 18/11/2026).
-      if (this.failure) throw new Error(this.failure);
+      if (this.failure) throw withCode("audio-conversion-failed", new Error(this.failure));
       encode(this.encoder, next.value, this.channels, this.actualCodec, this.enhancer);
     }
 
     // At the end of the file there is nothing left to feed, so the remainder has to be asked for.
     if (this.exhausted) await this.flushTail();
     else await this.drain();
-    if (this.failure) throw new Error(this.failure);
+    if (this.failure) throw withCode("audio-conversion-failed", new Error(this.failure));
 
     const cut = endSeconds * 1e6;
     const ready = this.pending.filter((frame) => frame.timestampUs < cut);

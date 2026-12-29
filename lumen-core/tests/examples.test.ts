@@ -106,10 +106,10 @@ describe("player.ts", () => {
   });
 
   it("passe la main une fois, en distinguant le fichier, le réseau et la session", async () => {
-    for (const [error, why] of [[new Error("codec"), "file"], [new NetworkUnavailable("coupé"), "network"], [new SessionEnded(), "session"]] as const) {
+    for (const [error, why, code] of [[new Error("codec"), "file", "unknown"], [new NetworkUnavailable("coupé"), "network", "network"], [new SessionEnded(), "session", "session-ended"]] as const) {
       engine.probe.mockRejectedValueOnce(error);
       await player().open(40);
-      expect(handOver.mock.calls).toEqual([[why, error.message, 40]]);
+      expect(handOver.mock.calls).toEqual([[why, error.message, 40, code]]);
       handOver.mockReset();
     }
     const film = player();
@@ -165,14 +165,14 @@ describe("player.ts", () => {
     await film.open(100);
     for (let i = 1; i <= 3; i++) {
       last().position = 100 + i;
-      last().options.onError("source perdue", "playback");
+      last().options.onError("source perdue", "playback", undefined, "source-lost");
       await settle();
       expect(last().options.startSeconds).toBe(100 + i);
     }
-    last().options.onError("source perdue", "playback");
+    last().options.onError("source perdue", "playback", undefined, "source-lost");
     await settle();
     expect(opened).toHaveLength(4);
-    expect(handOver.mock.calls).toEqual([["file", "source perdue", 103]]);
+    expect(handOver.mock.calls).toEqual([["file", "source perdue", 103, "source-lost"]]);
   });
 
   it("repart en lecture quand c'est le navigateur qui a mis en pause, en perdant la source ; un film en pause le reste", async () => {
@@ -189,7 +189,7 @@ describe("player.ts", () => {
 
     error = null;
     video.dispatchEvent(new Event("pause"));
-    last().options.onError("source perdue", "playback");
+    last().options.onError("source perdue", "playback", undefined, "source-lost");
     await settle();
     expect(last().options.startPaused).toBe(true);
     expect(play).toHaveBeenCalledTimes(2);
@@ -203,7 +203,7 @@ describe("player.ts", () => {
 
     await player().open(100);
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-    last().options.onError("source perdue", "playback");
+    last().options.onError("source perdue", "playback", undefined, "source-lost");
     await settle();
     expect(opened).toHaveLength(2);
     document.dispatchEvent(new Event("visibilitychange"));

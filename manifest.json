@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/LK59/lumen/main/plugin/logo.png",
     "versions": [
       {
+        "version": "0.1.24.0",
+        "changelog": "When Lumen declines a file, the browser console and the playback log now say why in plain English, with a stable code. Playback itself does not change.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/LK59/lumen/main/releases/lumen_0.1.24.0.zip",
+        "checksum": "c26fb31e9c8183983443278ceda949c6",
+        "timestamp": "2026-12-29T09:12:55Z"
+      },
+      {
         "version": "0.1.23.0",
         "changelog": "With the lighter version on slow connections (beta, off by default), another audio track now arrives without reopening the file, and a film opened on a very weak connection starts sooner. A thin line at the top shows when a chosen audio track is on its way.",
         "targetAbi": "10.10.0.0",

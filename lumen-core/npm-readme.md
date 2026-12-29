@@ -21,7 +21,7 @@ elsewhere), and the server of the file honours `Range`: `curl -I -H "Range: byte
 **3. Play a file.**
 
 ```js
-import { configureHost, probePlaybackPath } from "@lk59/lumen-core";
+import { configureHost, errorCode, probePlaybackPath } from "@lk59/lumen-core";
 
 // Once per page. `build` names your version: what the engine remembers about a browser is tied to it.
 configureHost({ build: "my-app 1.0.0", requestHeaders: () => ({ /* Authorization: … */ }) });
@@ -31,14 +31,14 @@ try {
   const probe = await probePlaybackPath({
     streamUrl: "/files/film.mkv",
     startSeconds: 0,
-    onError: (message, kind) => console.warn("playback stopped:", kind, message),
+    onError: (message, kind, facts, code) => console.warn("playback stopped:", code, message),
   });
   const playback = await probe.start(video);
   await (playback.openingHold() ?? Promise.resolve());
   await video.play();
 } catch (refusal) {
-  // This file is not for this path, and the message says why: hand it to your other player.
-  console.info(refusal.message);
+  // This file is not for this path: hand it to your other player. The code says why.
+  console.info(errorCode(refusal), refusal.message);
 }
 ```
 
@@ -64,18 +64,42 @@ With a Content Security Policy, decoding audio needs `worker-src blob:` and `scr
 ## What it plays
 
 The browser decodes the video, so the browser decides: H.264, HEVC and AV1 where it accepts them, HDR10 and Dolby Vision
-included. Anything else is refused with a reason, before playback starts, for your other player to take over. These reasons
-are in French for now: keep them for your logs, and show the viewer a sentence of your own. The
+included. Anything else is refused with a reason, before playback starts, for your other player to take over. The message
+is in French: keep it for your logs, and decide on its code. The
 [full table](https://github.com/LK59/lumen#what-it-can-play) and the
 [engine reference](https://github.com/LK59/lumen/blob/main/lumen-core/docs/ENGINE.md) have the details.
 
+## Error codes
+
+`errorCode(error)` for a refusal, or the fourth argument of `onError` during playback. A code never changes name or meaning;
+new ones may be added, so keep a default case.
+
+| Code | What happened | What a host usually does |
+|---|---|---|
+| `container-unsupported`, `container-invalid`, `no-video` | Not an MKV or MP4 this engine reads, a damaged one, or no picture in it | Other player |
+| `video-unsupported`, `dolby-vision-unsupported` | This browser does not play this video | Other player |
+| `audio-unsupported` | This track can be neither copied nor converted here | Another track, or other player |
+| `audio-encoder-missing` | The sound must be converted and the browser has no encoder, often because the page is not on `https:` | Other player |
+| `audio-conversion-failed` | The conversion failed: decoder not loaded (security policy), or a stream it rejects | Other player |
+| `media-source-missing` | No Media Source in this browser | Other player |
+| `media-refused`, `decode-failed` | The browser refused or failed to decode what it said it accepts | Reopen at the same place, then other player |
+| `source-lost`, `playback-stuck` | The system took the source back, or playback no longer advances | Reopen at the same place |
+| `unreadable-zone`, `sound-ends-early`, `no-index` | Reopening would fail again at the same place | Other player |
+| `range-unsupported` | The server does not serve byte ranges | Fix the server |
+| `file-missing`, `file-changed` | The file is gone, or was replaced during playback | Say so; reopen if it changed |
+| `server-refused` | The server answers, and refuses (403, 500…) | Say so, or other player |
+| `network` | The network does not answer | Offer to try again |
+| `session-ended` | Access has ended | Sign-in page |
+| `aborted` | The host cancelled the opening itself | Nothing |
+| `unknown` | Nothing more precise is known | Other player, and keep the message |
+
 ## Versions
 
-The package follows the plugin: `lumen-core` 0.1.23 is the engine of Lumen 0.1.23.0. The contract is what the package
+The package follows the plugin: `lumen-core` 0.1.24 is the engine of Lumen 0.1.24.0. The contract is what the package
 exports, nothing else.
 
-- The **third** number changes for fixes and additions: `^0.1.23` receives them.
-- The **second** number changes when code that worked has to be edited: `^0.1.23` does not receive it.
+- The **third** number changes for fixes and additions: `^0.1.24` receives them.
+- The **second** number changes when code that worked has to be edited: `^0.1.24` does not receive it.
 - Each version says what a host can notice in the
   [notes for integrators](https://github.com/LK59/lumen/blob/main/lumen-core/docs/INTEGRATORS.md).
 

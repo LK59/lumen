@@ -10,6 +10,7 @@
 // An MP4 comes through here too, described in the same shape (mp4Demux.ts) and read through the
 // same factory (mediaFile.ts): the remuxer never learns which container it is reading.
 
+import { withCode } from "./errorCode";
 import { aacPlan, parseAacConfig, type AacPlan } from "./aacConfig";
 import { effectivePceAnswer, notePceDecision, primePceProbe, resetPceCopyState } from "./aacPceProbe";
 import { deriveDurations, assignDecodeTimes } from "./decodeOrder";
@@ -662,7 +663,7 @@ async function describeAudio(
       firstFrame = found.frame;
       if (firstFrame) break;
     }
-    if (!firstFrame) throw new Error("Aucune trame audio trouvée pour décrire la piste AC-3.");
+    if (!firstFrame) throw withCode("audio-unsupported", new Error("Aucune trame audio trouvée pour décrire la piste AC-3."));
   }
 
   return {
@@ -696,7 +697,7 @@ function assertContainerTakes(transcoder: AudioTranscoder): void {
   const mime = `audio/mp4; codecs="${transcoder.codecString}"`;
   if (containerAccepts(mime)) return;
   transcoder.close();
-  throw new Error(`Ce navigateur produit un AAC qu'il n'accepte pas lui-même : ${mime}`);
+  throw withCode("audio-encoder-missing", new Error(`Ce navigateur produit un AAC qu'il n'accepte pas lui-même : ${mime}`));
 }
 
 /**
@@ -941,8 +942,8 @@ export class Remuxer {
     options: RemuxOptions = {}
   ): Promise<Remuxer> {
     const settings = { perTrack: perTrackOf(options), lightCapNits: options.lightCapNits ?? null, dialogue: options.dialogue ?? ("off" as DialogueMode) };
-    if (!remuxableVideo(videoTrack)) throw new Error(`Vidéo non remultiplexable : ${videoTrack.codecId}`);
-    if (audioTrack && !playableAudio(audioTrack)) throw new Error(`Audio non remultiplexable : ${audioTrack.codecId}`);
+    if (!remuxableVideo(videoTrack)) throw withCode("video-unsupported", new Error(`Vidéo non remultiplexable : ${videoTrack.codecId}`));
+    if (audioTrack && !playableAudio(audioTrack)) throw withCode("audio-unsupported", new Error(`Audio non remultiplexable : ${audioTrack.codecId}`));
 
     const start = file.firstClusterOffset ?? file.segmentDataStart;
     const delivery = audioTrack ? audioDelivery(audioTrack, file, settings) : "none";
