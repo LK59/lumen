@@ -22,7 +22,7 @@ for i in items:
 # EXTRA="LOSS=1 ONLY_OPEN=1" : des variables de plus pour le script (sans espaces dans les valeurs).
 set --
 for pair in ${EXTRA:-}; do set -- "$@" -e "$pair"; done
-docker run --rm --name lumen-banc-rd --network host --ipc host --cpus=4 --user "$(id -u):$(id -g)" -e HOME=/tmp \
+docker run --rm --name lumen-banc-rd --network host --shm-size 2g --cpus=4 --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/plugin/web:/app:ro" -w /app \
   -e ITEM_ID="$ITEM_ID" -e JF_URL="$URL" -e JF_TOKEN="$JF_TOKEN" -e JF_USERID="$JF_USERID" -e JF_SERVERID="$SERVER_ID" \
   -e LATENCY_MS="${LATENCY_MS:-0}" -e RESUME="${RESUME:-600}" -e RUNS="${RUNS:-3}" -e SCENARIOS="${SCENARIOS:-cold,warm,resume}" \

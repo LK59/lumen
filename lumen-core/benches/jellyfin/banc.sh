@@ -57,7 +57,7 @@ while IFS= read -r item; do
       run=$((run + 1))
       quiet
       before=$(cpu); t0=$(date +%s%N)
-      docker run --rm --name lumen-banc-navigateur --network host --ipc host --cpus=4 --user "$(id -u):$(id -g)" -e HOME=/tmp \
+      docker run --rm --name lumen-banc-navigateur --network host --shm-size 2g --cpus=4 --user "$(id -u):$(id -g)" -e HOME=/tmp \
         -v "$PWD/lumen-core:/app:ro" -v "$PWD/$(dirname "$OUT"):/out" -w /app \
         -e PLAYER="$player" -e ITEM="$item" -e JF_URL="$URL" -e JF_TOKEN="$JF_TOKEN" -e JF_USERID="$JF_USERID" -e JF_SERVERID="$SERVER_ID" \
         -e DEVICE_ID="$DEVICE" -e OUT="/out/$(basename "$OUT").partiel" "$PW_IMAGE" node benches/jellyfin/parcours.mjs || true

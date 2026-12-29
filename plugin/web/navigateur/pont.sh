@@ -51,7 +51,7 @@ while IFS= read -r item; do
   # `grep -c` écrit déjà « 0 » quand il ne trouve rien, tout en sortant en échec : sur un serveur neuf,
   # un « || echo 0 » ici donnait « 0 0 », que le calcul plus bas refusait, et le parcours s'arrêtait là.
   ffmpeg_before=$(docker exec "$JF" sh -c 'ls /config/log 2>/dev/null | grep -c FFmpeg || true')
-  docker run --rm --name lumen-banc-pont --network host --ipc host --cpus=4 --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  docker run --rm --name lumen-banc-pont --network host --shm-size 2g --cpus=4 --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$PWD/plugin/web:/app:ro" -v "$PWD/$(dirname "$OUT"):/out" -w /app \
     -e ITEM="$item" -e EXPECT="$expect" -e INJECT="$INJECT" -e JF_URL="$URL" -e JF_TOKEN="$JF_TOKEN" -e JF_USERID="$JF_USERID" \
     -e JF_SERVERID="$SERVER_ID" -e DEVICE_ID="$DEVICE" -e OUT="/out/$(basename "$OUT")" \

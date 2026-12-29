@@ -48,7 +48,7 @@ api POST "/Users/Configuration?userId=$USERID" "$CONF" >/dev/null
 # Dans le réseau du serveur, pas dans celui de l'hôte : là, chaque conteneur démarré ou arrêté sur la machine ajoute ou
 # retire une interface, et Chromium abandonne alors toutes ses requêtes d'un coup (ERR_NETWORK_CHANGED). Deux lectures sur
 # dix ne partaient pas, sur un module « impossible à charger » (28/12/2026).
-docker run --rm --name "lumen-banc-lien-$PORT" --network "container:${JF_NAME:-lumen-test-jellyfin}" --ipc host --cpus "${NAV_CPUS:-3}" --user "$ME" -e HOME=/tmp \
+docker run --rm --name "lumen-banc-lien-$PORT" --network "container:${JF_NAME:-lumen-test-jellyfin}" --shm-size 2g --cpus "${NAV_CPUS:-3}" --user "$ME" -e HOME=/tmp \
   -v "$PWD/plugin/web/navigateur:/banc/navigateur:ro" -v "$PW_DIR/node_modules:/banc/node_modules:ro" ${OUT_DIR:+-v "$OUT_DIR:/out"} -w /banc \
   -e ITEM -e PROFIL -e GESTES -e DUREE -e NAV -e QUALITE -e NOM -e OUT -e PORT="$PORT" -e DEVICE="$DEVICE" \
   -e JF_URL=http://127.0.0.1:8096 -e JF_TOKEN="$TOKEN" -e JF_USERID="$USERID" \

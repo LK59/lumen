@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/LK59/lumen/main/plugin/logo.png",
     "versions": [
       {
+        "version": "0.1.28.0",
+        "changelog": "Maintenance: the FLAC decoder and the test tools are up to date. Playback is the same as in 0.1.27.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/LK59/lumen/main/releases/lumen_0.1.28.0.zip",
+        "checksum": "e00b780d2e679e851af4de26d120edf1",
+        "timestamp": "2026-12-29T18:17:13Z"
+      },
+      {
         "version": "0.1.27.0",
         "changelog": "Two fixes in the engine, mostly for other apps that use it: a server that answers with fewer bytes than asked no longer blocks a film, and an opening error can no longer get lost. Playback in Jellyfin is otherwise the same as in 0.1.26.",
         "targetAbi": "10.10.0.0",

@@ -1,7 +1,7 @@
 // Le parcours de la page de test dans un vrai navigateur (Playwright) : ouvrir, première image, deux
 // sauts, changement de piste son — une ligne JSON par fichier.
 //
-//   docker run --rm --name lumen-parcours --ipc host --user "$(id -u):$(id -g)" -e HOME=/tmp \
+//   docker run --rm --name lumen-parcours --shm-size 2g --user "$(id -u):$(id -g)" -e HOME=/tmp \
 //     -v "$PWD":/app:ro -v <médias>:/media:ro -v <sorties>:/out -w /app \
 //     -e PROFILE=chromium -e FILES=/out/fichiers.txt -e OUT=/out/parcours.jsonl \
 //     mcr.microsoft.com/playwright:v1.63.0-noble node test-page/parcours.mjs
