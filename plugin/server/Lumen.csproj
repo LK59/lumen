@@ -5,9 +5,9 @@
     <RootNamespace>Lumen.Jellyfin</RootNamespace>
     <AssemblyName>Lumen</AssemblyName>
     <!-- Quatre nombres : Jellyfin compare les versions de plugin ainsi, et nomme le dossier d'après elles. -->
-    <Version>0.1.28.0</Version>
+    <Version>0.1.29.0</Version>
     <!-- Ce que cette version change, en une ligne : repris dans le manifeste du dépôt de plugins. -->
-    <PackageReleaseNotes>Maintenance: the FLAC decoder and the test tools are up to date. Playback is the same as in 0.1.27.</PackageReleaseNotes>
+    <PackageReleaseNotes>When the browser accepts a film's picture but keeps none of it (Firefox for Mac with many HEVC files), Jellyfin's own player now takes over within seconds with a converted picture, instead of loading forever.</PackageReleaseNotes>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

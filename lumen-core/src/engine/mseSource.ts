@@ -889,6 +889,50 @@ export class MseSource {
     return total;
   }
 
+  /** Segments d'image envoyés de suite sans que le tampon d'image contienne quoi que ce soit, et constats faits. */
+  private imageSentForNothing = 0;
+  private imageRefusals = 0;
+  /** L'image refusée deux fois : l'hôte passe la main, plus rien ne se lit ici. */
+  private imageGivenUp = false;
+
+  /**
+   * Le tampon d'image est-il resté **entièrement vide** après `FRUITLESS_APPENDS` segments acceptés ?
+   *
+   * Un navigateur peut prendre l'image sans erreur et la jeter : Firefox sur Mac (jusqu'à la 163) ne reconnaît pas les
+   * images clés CRA du HEVC, et n'en garde rien tant qu'il n'a pas vu une IDR — que beaucoup de fichiers n'ont qu'au
+   * début. La garde « rien retenu » ne le voyait pas : le son avançait, lui, et comptait pour un progrès. Les reprises
+   * relisaient alors la même image pendant des minutes sous l'indicateur de chargement (29/12/2026, deux films de suite).
+   * On regarde le fait, jamais le navigateur ni le codec. La lecture d'avance d'un saut, avant sa cible, ne compte pas.
+   */
+  private imageNotKept(imageReachedHead: boolean): boolean {
+    if (!imageReachedHead || !this.videoBuffer) return false;
+    // Page cachée, un système peut tout reprendre : le retour a sa propre règle.
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return false;
+    try {
+      if (this.videoBuffer.buffered.length > 0) {
+        this.imageSentForNothing = 0;
+        this.imageRefusals = 0;
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    return ++this.imageSentForNothing >= FRUITLESS_APPENDS;
+  }
+
+  /** Une reprise, au cas où ; au second constat, un autre lecteur : reconstruire ici renverrait la même image. */
+  private refuseImage(error: unknown): void {
+    this.imageSentForNothing = 0;
+    if (this.stuck || this.imageGivenUp) return;
+    if (++this.imageRefusals < 2) {
+      trace(`l'image envoyée n'est pas gardée, une reprise — ${this.elementState()}`);
+      void this.seek(this.seekState.intent?.target ?? this.anchor, "image pas gardée");
+      return;
+    }
+    this.imageGivenUp = true;
+    this.callbacks.onError(errorText(error), "playback", { rebuildUseless: true }, "image-not-kept");
+  }
+
   /**
    * How far the media runs on from the playhead without a gap.
    *
@@ -917,7 +961,7 @@ export class MseSource {
 
   private async runFill(): Promise<void> {
     // Une zone illisible : le lecteur de fichier est resté devant elle, et il n'y a rien d'autre à lire.
-    if (this.destroyed || this.ended || this.changing || this.readingHold || this.networkHold || this.networkGaveUp || this.zones.zone || this.zones.zoneHanded) return;
+    if (this.destroyed || this.imageGivenUp || this.ended || this.changing || this.readingHold || this.networkHold || this.networkGaveUp || this.zones.zone || this.zones.zoneHanded) return;
     if (this.sourceGone()) return this.announceLoss();
     this.filled = true;
     // À chaque battement d'horloge aussi, pas seulement après un envoi : une avance bornée par la
@@ -1141,6 +1185,10 @@ export class MseSource {
           );
         }
 
+        if (this.imageNotKept(segment.video.length > 0 && segment.endSeconds + this.delaySeconds > this.anchor)) {
+          throw withCode("image-not-kept", new Error(`Le navigateur accepte l'image et n'en garde rien. ${this.elementState()}`));
+        }
+
         // The reader is filling a place the viewer is not. Something failed to tell us they
         // moved — an event that did not fire, a seek that did not reach here — and the reader
         // would otherwise read its way there one segment at a time, which is exactly what a
@@ -1214,6 +1262,10 @@ export class MseSource {
         return;
       }
       if (this.networkGaveUp) return;
+      if (errorCode(error, "unknown") === "image-not-kept") {
+        this.refuseImage(error);
+        return;
+      }
       // Tampon plein d'une image qu'aucun son n'accompagne : le vider et relire remplirait de même.
       if (error instanceof DOMException && error.name === "QuotaExceededError" && this.handSilentTrack()) return;
       // Une coupure en pleine lecture (§97) : tenue, bornée par le temps — jamais l'échelle des
@@ -2349,7 +2401,7 @@ export class MseSource {
     this.watchForOutage();
     if (this.networkGaveUp) return;
     // Handed to the host, which is rebuilding: another seek from here would only race it.
-    if (this.stuck) return;
+    if (this.stuck || this.imageGivenUp) return;
     // Le film fini, et pas seulement le fichier lu jusqu'au bout : sous les trente dernières secondes, une
     // horloge figée n'était plus surveillée par personne (24/12/2026).
     if ((this.ended && this.video.ended) || !this.videoBuffer || this.video.paused) return;

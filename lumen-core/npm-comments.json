@@ -200,6 +200,7 @@
   "La conversion du son a échoué : décodeur non chargé (politique de sécurité, réseau), ou flux refusé. Un autre lecteur.": "Converting the sound failed: decoder not loaded (security policy, network), or stream rejected. Another player.",
   "Le navigateur n'a pas MediaSource. Un autre lecteur.": "The browser has no MediaSource. Another player.",
   "Le navigateur a refusé des données qu'il disait accepter. Rouvrir au même endroit, puis un autre lecteur.": "The browser refused data it said it accepts. Reopen at the same place, then another player.",
+  "Le navigateur accepte l'image sans erreur et n'en garde rien, deux fois de suite. Rouvrir la même image ferait de même : un autre lecteur, avec une image ré-encodée.": "The browser accepts the picture without an error and keeps none of it, twice in a row. Reopening the same picture would do the same: another player, with the picture re-encoded.",
   "Le décodeur vidéo ou audio du navigateur a échoué. Rouvrir au même endroit, puis un autre lecteur.": "The browser's video or audio decoder failed. Reopen at the same place, then another player.",
   "Le système a repris la source, d'ordinaire page cachée. Rouvrir au même endroit.": "The system took the source back, usually with the page hidden. Reopen at the same place.",
   "La lecture n'avance plus malgré les reprises du moteur. Rouvrir au même endroit.": "Playback no longer advances despite the engine's recoveries. Reopen at the same place.",

@@ -16,6 +16,7 @@ const ENGLISH: Record<ErrorCode, string> = {
   "audio-conversion-failed": "converting the sound failed",
   "media-source-missing": "this browser has no Media Source support",
   "media-refused": "the browser refused the data",
+  "image-not-kept": "the browser accepts the picture and keeps none of it",
   "decode-failed": "the browser failed to decode the file",
   "source-lost": "the browser closed the video source",
   "playback-stuck": "playback stopped moving forward",

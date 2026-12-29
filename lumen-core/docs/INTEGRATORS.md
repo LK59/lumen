@@ -7,9 +7,9 @@ tags of this repository. Only [`src/index.ts`](../src/index.ts) is the contract:
 **The rule.** Whatever is added for slow connections is an option, off by default, listed here under *New, off by default*.
 Fixes are not options: the ones a host can notice are under *Behaviour*.
 
-**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.28 is the engine
-of Lumen 0.1.28.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
-be edited: `^0.1.28` never brings you a breaking change. A type that becomes stricter counts as one.
+**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.29 is the engine
+of Lumen 0.1.29.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
+be edited: `^0.1.29` never brings you a breaking change. A type that becomes stricter counts as one.
 
 **When you update**, with npm, there is nothing else to do than install. From the sources, take the engine's whole `src/` at one version, with the four files served as they are
 (`truehdWorker.mjs`, `truehd-wasm.mjs`, `ac3dts-wasm.mjs`, `aac-wasm.mjs`): the bundle and those files go together. Their
@@ -17,6 +17,19 @@ names, and `build.mjs`, have not changed since before 0.1.18.0. Change `configur
 remembers about a browser is tied to it. If your own type check covers these sources, include `src/types/` and use
 TypeScript 6: version 5.9 reports two errors in `audioTranscode.ts`, the same ones since before 0.1.18.0.
 A host that remembers which files were refused should forget them at each update.
+
+## 0.1.29.0
+
+One fix, nothing to edit, and one new error code.
+
+**Behaviour.**
+- **A picture the browser accepts and throws away no longer loads forever.** Firefox for Mac, up to 163, does not recognise the
+  CRA key frames of HEVC (fixed upstream for 164). Many files have a single IDR, at the very start: playback froze after about
+  thirty seconds, or never started when resuming, while the sound kept loading. The engine now looks at the fact, whatever the
+  browser and the codec: a picture buffer still empty after eight accepted segments. It tries once more, then calls `onError`
+  with the code `image-not-kept`, kind `"playback"` and `facts.rebuildUseless`. A host that already hands over on that fact has
+  nothing to do.
+- **Hand over with the picture re-encoded.** A server that copies the same picture into HLS would run into the same defect.
 
 ## 0.1.28.0
 

@@ -3118,6 +3118,84 @@ describe("la lecture d'avance d'un saut", () => {
   });
 });
 
+/**
+ * 29/12/2026, Firefox sur Mac : l'image acceptée sans erreur, rien de gardé, le son qui avance. Des minutes de reprises sous
+ * l'indicateur de chargement, deux films de suite.
+ */
+describe("une image acceptée et jamais gardée", () => {
+  const image = () => FakeSource.instances[0].buffers[0];
+  async function playing() {
+    const video = fakeVideo();
+    const remuxer = fakeRemuxer(5000, 0.2);
+    // Des segments datés depuis la cible du saut, comme un vrai fichier.
+    let base = 0;
+    const [seekTo, next] = [remuxer.seekTo.bind(remuxer), remuxer.nextSegment.bind(remuxer)];
+    Object.assign(remuxer, {
+      seekTo: (at: number) => { base = at; seekTo(at); },
+      nextSegment: async () => { const s = await next(); return s && { ...s, endSeconds: base + s.endSeconds }; },
+    });
+    const onError = vi.fn();
+    const mse = await MseSource.attach(video, remuxer, PLAN, { onError, onWarning: vi.fn() });
+    await until(() => video.buffered.length > 0, "le premier média");
+    return { video, remuxer, onError, mse };
+  }
+
+  it("une reprise, puis un autre lecteur — sans demander de reconstruction, même si le son avance", async () => {
+    const { remuxer, onError, mse } = await playing();
+    image().coversNothing = true;
+    await mse.seek(600);
+    await until(() => onError.mock.calls.length > 0, "le refus");
+    expect(onError.mock.calls[0][1]).toBe("playback");
+    expect(onError.mock.calls[0][3]).toBe("image-not-kept");
+    // Le saut, puis une seule reprise.
+    expect(remuxer.seeks.filter((at) => at > 500)).toHaveLength(2);
+    expect(mse.lost).toBe(false);
+    const sent = image().appended.length;
+    await new Promise((r) => setTimeout(r, 600));
+    expect(image().appended).toHaveLength(sent);
+    expect(onError).toHaveBeenCalledTimes(1);
+    mse.destroy();
+  });
+
+  it("gardée à la reprise : le film continue, et le compte repart de zéro", async () => {
+    const { video, remuxer, onError, mse } = await playing();
+    image().coversNothing = true;
+    const seekTo = remuxer.seekTo.bind(remuxer);
+    let served = 0;
+    Object.assign(remuxer, { seekTo: (at: number) => { if (++served === 2) image().coversNothing = false; seekTo(at); } });
+    await mse.seek(600);
+    await until(() => served === 2, "la reprise");
+    await until(() => video.buffered.length > 0, "l'image");
+    expect(onError).not.toHaveBeenCalled();
+    mse.destroy();
+  });
+
+  it("des segments sans image ne comptent pas : un son qui dépasse le film", async () => {
+    const video = fakeVideo();
+    const inner = fakeRemuxer(30, 0.2);
+    const next = inner.nextSegment.bind(inner);
+    const onError = vi.fn();
+    const mse = await MseSource.attach(video, Object.assign(inner, { nextSegment: async () => { const s = await next(); return s && { ...s, video: [] }; } }), PLAN, { onError, onWarning: vi.fn() });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(onError.mock.calls.filter((c) => c[3] === "image-not-kept")).toHaveLength(0);
+    mse.destroy();
+  });
+
+  it("page cachée : rien n'est conclu", async () => {
+    const { onError, mse } = await playing();
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    try {
+      image().coversNothing = true;
+      await mse.seek(600);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(onError.mock.calls.filter((c) => c[3] === "image-not-kept")).toHaveLength(0);
+    } finally {
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      mse.destroy();
+    }
+  });
+});
+
 // Une image figée, média sous la tête : l'échelle doit monter, pas recommencer ses poussées après
 // chaque reprise (relu le 24/09/2026 — 62 s avant le lecteur serveur, 21 s une fois corrigé).
 describe("une image figée qui ne repart pas", () => {

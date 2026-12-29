@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/LK59/lumen/main/plugin/logo.png",
     "versions": [
       {
+        "version": "0.1.29.0",
+        "changelog": "When the browser accepts a film's picture but keeps none of it (Firefox for Mac with many HEVC files), Jellyfin's own player now takes over within seconds with a converted picture, instead of loading forever.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/LK59/lumen/main/releases/lumen_0.1.29.0.zip",
+        "checksum": "e4b537c16b32a2c37a88920b7d8e8fe8",
+        "timestamp": "2026-12-29T20:28:42Z"
+      },
+      {
         "version": "0.1.28.0",
         "changelog": "Maintenance: the FLAC decoder and the test tools are up to date. Playback is the same as in 0.1.27.",
         "targetAbi": "10.10.0.0",

@@ -31,6 +31,11 @@ export type ErrorCode =
   | "media-source-missing"
   /** Le navigateur a refusé des données qu'il disait accepter. Rouvrir au même endroit, puis un autre lecteur. */
   | "media-refused"
+  /**
+   * Le navigateur accepte l'image sans erreur et n'en garde rien, deux fois de suite. Rouvrir la même image ferait de même :
+   * un autre lecteur, avec une image ré-encodée.
+   */
+  | "image-not-kept"
   /** Le décodeur vidéo ou audio du navigateur a échoué. Rouvrir au même endroit, puis un autre lecteur. */
   | "decode-failed"
   /** Le système a repris la source, d'ordinaire page cachée. Rouvrir au même endroit. */
@@ -71,6 +76,7 @@ const CODES: Record<ErrorCode, true> = {
   "audio-conversion-failed": true,
   "media-source-missing": true,
   "media-refused": true,
+  "image-not-kept": true,
   "decode-failed": true,
   "source-lost": true,
   "playback-stuck": true,

@@ -131,6 +131,7 @@ new ones may be added, so keep a default case.
 | `audio-conversion-failed` | The conversion failed: decoder not loaded (security policy), or a stream it rejects | Other player |
 | `media-source-missing` | No Media Source in this browser | Other player |
 | `media-refused`, `decode-failed` | The browser refused or failed to decode what it said it accepts | Reopen at the same place, then other player |
+| `image-not-kept` | The browser accepts the picture without an error and keeps none of it, twice in a row | Other player, with the picture re-encoded: a copy of the same picture would fail there too |
 | `source-lost`, `playback-stuck` | The system took the source back, or playback no longer advances | Reopen at the same place |
 | `unreadable-zone`, `sound-ends-early`, `no-index` | Reopening would fail again at the same place | Other player |
 | `range-unsupported` | The server does not serve byte ranges | Fix the server |
@@ -143,11 +144,11 @@ new ones may be added, so keep a default case.
 
 ## Versions
 
-The package follows the plugin: `lumen-core` 0.1.28 is the engine of Lumen 0.1.28.0. The contract is what the package
+The package follows the plugin: `lumen-core` 0.1.29 is the engine of Lumen 0.1.29.0. The contract is what the package
 exports, nothing else.
 
-- The **third** number changes for fixes and additions: `^0.1.28` receives them.
-- The **second** number changes when code that worked has to be edited: `^0.1.28` does not receive it.
+- The **third** number changes for fixes and additions: `^0.1.29` receives them.
+- The **second** number changes when code that worked has to be edited: `^0.1.29` does not receive it.
 - Each version says what a host can notice in the
   [notes for integrators](https://github.com/LK59/lumen/blob/main/lumen-core/docs/INTEGRATORS.md).
 

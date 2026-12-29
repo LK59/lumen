@@ -75,7 +75,7 @@ describe("le code d'une erreur", () => {
       const text = readFileSync(`${root}/${name}`, "utf8");
       return [...text.matchAll(/(?:callbacks|options)\.onError\(([\s\S]*?)\);\n/g)].map((m) => m[1]);
     });
-    expect(calls.length).toBe(10);
+    expect(calls.length).toBe(11);
     for (const call of calls) expect(call).toMatch(/(?:"[a-z-]+"|codeOf\(error\)|errorCode\(error(?:, "[a-z-]+")?\))\s*$/);
   });
 });
