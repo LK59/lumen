@@ -49,6 +49,23 @@ for (const name of typings) {
   }
 }
 
+// Les commentaires des types : en anglais quand `npm-comments.json` a leur traduction (texte français → texte
+// anglais), retirés sinon. Les sources gardent les leurs, en français : le moteur se reprend de Laterna par
+// copie. Un commentaire modifié sans sa traduction disparaît du paquet, sans rien bloquer.
+const english = JSON.parse(readFileSync("npm-comments.json", "utf8"));
+let translated = 0;
+for (const name of typings) {
+  const path = join(OUT, "types", name);
+  const text = readFileSync(path, "utf8").replace(/^([ \t]*)(\/\*[\s\S]*?\*\/|\/\/.*)[ \t]*\n/gm, (all, indent, comment) => {
+    const plain = comment.replace(/^\/\*+|\*+\/$/g, "").replace(/^\s*\*(?!\*)/gm, "").replace(/\s+/g, " ").trim();
+    if (!english[plain]) return "";
+    translated++;
+    return `${indent}/**\n${english[plain].replace(/(?![^\n]{1,106}(?:\n|$))([^\n]{1,106}) /g, "$1\n").replace(/^/gm, `${indent} * `).replace(/ +$/gm, "")}\n${indent} */\n`;
+  });
+  writeFileSync(path, text);
+}
+console.log(`Commentaires traduits : ${translated} (${Object.keys(english).length} au dictionnaire).`);
+
 cpSync("npm-readme.md", join(OUT, "README.md"));
 cpSync("THIRD-PARTY-NOTICES.md", join(OUT, "THIRD-PARTY-NOTICES.md"));
 cpSync("licenses", join(OUT, "licenses"), { recursive: true });

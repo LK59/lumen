@@ -7,9 +7,9 @@ tags of this repository. Only [`src/index.ts`](../src/index.ts) is the contract:
 **The rule.** Whatever is added for slow connections is an option, off by default, listed here under *New, off by default*.
 Fixes are not options: the ones a host can notice are under *Behaviour*.
 
-**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.22 is the engine
-of Lumen 0.1.22.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
-be edited: `^0.1.22` never brings you a breaking change. A type that becomes stricter counts as one.
+**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.23 is the engine
+of Lumen 0.1.23.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
+be edited: `^0.1.23` never brings you a breaking change. A type that becomes stricter counts as one.
 
 **When you update**, with npm, there is nothing else to do than install. From the sources, take the engine's whole `src/` at one version, with the four files served as they are
 (`truehdWorker.mjs`, `truehd-wasm.mjs`, `ac3dts-wasm.mjs`, `aac-wasm.mjs`): the bundle and those files go together. Their
@@ -19,6 +19,9 @@ TypeScript 6: version 5.9 reports two errors in `audioTranscode.ts`, the same on
 A host that remembers which files were refused should forget them at each update.
 
 ## 0.1.23.0
+
+The first version on npm: `npm install @lk59/lumen-core` replaces a build from the sources. What you import is the same, from
+`"@lk59/lumen-core"`.
 
 Nothing changes without `fluid: true`, and nothing has to be edited.
 
@@ -81,7 +84,7 @@ Nothing changes without `fluid: true`, and nothing has to be edited.
   `fluid` judges your simulated link as fast as a real one.
 
 **Licence.** From this version the engine (`lumen-core/`) is MPL-2.0 instead of AGPL-3.0: your application keeps its own
-licence. The npm package, `@lk59/lumen-core`, will follow.
+licence. The npm package, `@lk59/lumen-core`, starts at 0.1.23.
 
 **New, informative.** `playback.fluid` (`null` without the option) and `playback.reclaimed` (the source was taken back by the
 platform, as opposed to a decoding failure).

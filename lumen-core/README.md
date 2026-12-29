@@ -1,9 +1,12 @@
-# lumen-core
+# Lumen playback engine (`lumen-core`)
 
-The Lumen playback engine, on its own. It reads a video file **as it is** from a URL that honours `Range`,
+The engine of Lumen for Jellyfin, on its own. It reads a video file **as it is** from a URL that honours `Range`,
 remuxes it into fragmented MP4 for Media Source Extensions in the browser, and decodes the audio the browser
 cannot play (TrueHD, DTS, AC-3, FLAC and others, in WebAssembly) before re-encoding it with the browser's own
 `AudioEncoder`. The server only sends bytes.
+
+To use it in a project: `npm install @lk59/lumen-core`, then the [five-minute guide](npm-readme.md). This page is for working on
+the engine itself.
 
 It knows nothing about the application hosting it. What it asks of its host is in [`src/host.ts`](src/host.ts).
 
@@ -44,7 +47,7 @@ run npm install        # once
 run npx tsc --noEmit   # types
 run npx vitest run     # tests
 run node build.mjs     # dist/
-run npm run pack       # dist/, then npm/: the npm package, ready but not published
+run npm run pack       # dist/, then npm/: the contents of the npm package
 ```
 
 `build.mjs` produces `dist/lumen-core.js` (an ES module) and its chunks, and copies next to them, **byte for
@@ -55,9 +58,9 @@ decoder was duplicated into a chunk. `dist/` is served as it is, flat, from a si
 ## Using it
 
 ```js
-import { configureHost, probePlaybackPath } from "./dist/lumen-core.js";
+import { configureHost, probePlaybackPath } from "@lk59/lumen-core"; // or "./dist/lumen-core.js" after a build
 
-configureHost({ requestHeaders: () => ({ Authorization: `MediaBrowser Token="${token}"` }) });
+configureHost({ build: "my-app 1.0.0", requestHeaders: () => ({ Authorization: `MediaBrowser Token="${token}"` }) });
 
 try {
   const probe = await probePlaybackPath({ streamUrl, startSeconds: 0, onError: (message, kind) => { /* ... */ } });

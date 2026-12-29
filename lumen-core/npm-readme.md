@@ -64,17 +64,18 @@ With a Content Security Policy, decoding audio needs `worker-src blob:` and `scr
 ## What it plays
 
 The browser decodes the video, so the browser decides: H.264, HEVC and AV1 where it accepts them, HDR10 and Dolby Vision
-included. Anything else is refused with a reason, before playback starts, for your other player to take over. The
+included. Anything else is refused with a reason, before playback starts, for your other player to take over. These reasons
+are in French for now: keep them for your logs, and show the viewer a sentence of your own. The
 [full table](https://github.com/LK59/lumen#what-it-can-play) and the
 [engine reference](https://github.com/LK59/lumen/blob/main/lumen-core/docs/ENGINE.md) have the details.
 
 ## Versions
 
-The package follows the plugin: `lumen-core` 0.1.22 is the engine of Lumen 0.1.22.0. The contract is what the package
+The package follows the plugin: `lumen-core` 0.1.23 is the engine of Lumen 0.1.23.0. The contract is what the package
 exports, nothing else.
 
-- The **third** number changes for fixes and additions: `^0.1.22` receives them.
-- The **second** number changes when code that worked has to be edited: `^0.1.22` does not receive it.
+- The **third** number changes for fixes and additions: `^0.1.23` receives them.
+- The **second** number changes when code that worked has to be edited: `^0.1.23` does not receive it.
 - Each version says what a host can notice in the
   [notes for integrators](https://github.com/LK59/lumen/blob/main/lumen-core/docs/INTEGRATORS.md).
 

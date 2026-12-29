@@ -3,6 +3,7 @@
 # Lumen for Jellyfin
 
 [![tests](https://github.com/LK59/lumen/actions/workflows/tests.yml/badge.svg)](https://github.com/LK59/lumen/actions/workflows/tests.yml)
+[![npm](https://img.shields.io/npm/v/@lk59/lumen-core?label=npm%20lumen-core)](https://www.npmjs.com/package/@lk59/lumen-core)
 
 Lumen is the playback engine of [Laterna](https://github.com/LK59/laterna), plugged into the Jellyfin web client.
 How the engine is built is told on [laterna.fr](https://laterna.fr/en/lumen/).
@@ -244,9 +245,15 @@ messages are in English; the reason the engine gives for declining a file is in 
 
 ## Use the engine in your own application
 
-`lumen-core` knows nothing about Jellyfin: a URL that honours `Range` in, a playing `<video>` out. It is prepared as an
-npm package, and its [five-minute guide](lumen-core/npm-readme.md) goes from an empty page to a playing film. What
-changes from one version to the next is in the [notes for integrators](lumen-core/docs/INTEGRATORS.md).
+The Lumen playback engine, `lumen-core`, knows nothing about Jellyfin: a URL that honours `Range` in, a playing `<video>`
+out. It is on npm as [`@lk59/lumen-core`](https://www.npmjs.com/package/@lk59/lumen-core), under MPL-2.0:
+
+```sh
+npm install @lk59/lumen-core
+```
+
+Its [five-minute guide](lumen-core/npm-readme.md) goes from an empty page to a playing film. What changes from one version
+to the next is in the [notes for integrators](lumen-core/docs/INTEGRATORS.md).
 
 ### Built with Lumen
 

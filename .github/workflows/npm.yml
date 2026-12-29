@@ -1,0 +1,32 @@
+# Le paquet npm du moteur (`@lk59/lumen-core`), à chaque version du plugin. Aucun jeton npm nulle part : npm
+# reconnaît ce fichier dans ce dépôt (« Trusted Publisher »), et le paquet déposé attend que le mainteneur
+# l'approuve sur npmjs.com avec sa double authentification.
+name: npm
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  package:
+    name: Stage the npm package
+    # Le quatrième nombre est celui d'une correction du plugin seul : le moteur n'a pas changé, pas de paquet.
+    if: endsWith(github.event.release.tag_name, '.0')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Test and pack
+        working-directory: lumen-core
+        run: npm ci --no-audit --no-fund && npx tsc --noEmit && npx vitest run && npm run pack
+      - name: Stage
+        working-directory: lumen-core/npm
+        run: npm stage publish
