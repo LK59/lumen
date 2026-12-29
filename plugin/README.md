@@ -85,8 +85,8 @@ tried), and `setup` prepares a fresh server: this is how each Jellyfin version i
 - Subtitles are the web client's own: for a track of the file, the server extracts it on demand. Text subtitles
   are aligned with the picture; ASS and PGS lead it by about 0.2 s.
 - The lighter version has been checked in Chromium and Firefox only. In Safari, going to stereo sound and back rebuilds the
-  player's source, with a short visible cut that has not been tried on a real device yet. Changing the audio track, or a rebuild, while it plays
-  reopens the original file, which waits until a lighter version is ready again.
+  player's source, with a short visible cut that has not been tried on a real device yet. Another audio track arrives through the lighter
+  version: a few seconds, or half a minute on a server that encodes slowly. A thin line at the top of the picture shows it is on its way.
 - Apps that display the web client in a web view receive the same script. The Jellyfin iOS app has been used on
   an iPhone; in the Android app, Lumen applies when the web player is selected in the app's settings. On TVs and game consoles, recognised by their browser's user
   agent, Lumen leaves playback to the regular player.

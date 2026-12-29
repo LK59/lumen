@@ -1272,6 +1272,14 @@ export class Remuxer {
     this.presentationDelayUs ??= UNMEASURED_DELAY_US;
   }
 
+  /**
+   * Le décalage de cet autre remultiplexeur du même fichier, que ce tampon-ci porte déjà. Mesuré de nouveau, il peut différer
+   * d'une image selon l'endroit lu : tout ce qui suivrait serait décalé d'autant.
+   */
+  sameDelayAs(other: Remuxer): void {
+    this.presentationDelayUs = other.presentationDelayUs ?? UNMEASURED_DELAY_US;
+  }
+
   /** Rien de ce fichier ne sera lu avant un prochain `seekTo` : ses lectures en route sont coupées. */
   abandonReads(): void {
     this.source.abandon?.(this.source.size);

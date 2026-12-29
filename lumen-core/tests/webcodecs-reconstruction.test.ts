@@ -6,9 +6,11 @@ import type { LightSession } from "@lumen/engine/lightSession";
 import type { MatroskaFile, MatroskaTrack } from "@lumen/engine/matroska";
 import type { ChosenPath } from "@lumen/engine/pathSelector";
 import type { Remuxer, RemuxPlan } from "@lumen/engine/remuxer";
+import * as paths from "../src/engine/pathSelector";
 import { RemuxPlayback } from "@lumen/engine/remuxPlayback";
 
 const EAC3 = 'audio/mp4; codecs="ec-3"';
+const AC3 = 'audio/mp4; codecs="ac-3"';
 const AAC = 'audio/mp4; codecs="mp4a.40.2"';
 const SAFARI = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/604.1";
 const DELAY = 0.08;
@@ -181,6 +183,7 @@ class Video extends EventTarget {
 
 const VIDEO = { number: 1, type: "video", codecId: "V_MPEG4/ISO/AVC", isEnabled: true } as MatroskaTrack;
 const SOUND = { number: 2, type: "audio", codecId: "A_EAC3", isEnabled: true, audio: { channels: 6, sampleRate: 48000 } } as MatroskaTrack;
+const OTHER = { number: 3, type: "audio", codecId: "A_AC3", isEnabled: true, audio: { channels: 6, sampleRate: 48000 } } as MatroskaTrack;
 const PLAN: RemuxPlan = { videoMimeType: 'video/mp4; codecs="avc1.640028"', audioMimeType: EAC3, videoInit: new Uint8Array(1), audioInit: new Uint8Array(1), durationSeconds: 600 };
 
 /** L'original : une image clé toutes les 5 s, deux morceaux par groupe, qui en disent le même début. Étiquette : 1000 + l'instant. */
@@ -263,7 +266,7 @@ async function playing(at = 100) {
   const video = new Video();
   const remuxer = original();
   const source = Object.assign(Object.create(HttpByteSource.prototype) as HttpByteSource, { close: vi.fn(), holdReadahead: vi.fn(), dropReadahead: vi.fn(), networkSilentMs: () => 0, keep: undefined });
-  const file = { durationSeconds: 600, tracks: [VIDEO, SOUND], cues: [{ timeUs: 0, track: 1, clusterOffset: 0 }] } as unknown as MatroskaFile;
+  const file = { durationSeconds: 600, tracks: [VIDEO, SOUND, OTHER], cues: [{ timeUs: 0, track: 1, clusterOffset: 0 }] } as unknown as MatroskaFile;
   const onError = vi.fn();
   const playback = await RemuxPlayback.start(
     video as unknown as HTMLVideoElement,
@@ -295,6 +298,7 @@ afterEach(async () => {
   for (const playback of open) playback.destroy();
   await pause(5);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("suspendre l'original, le temps qu'une version allégée arrive", () => {
@@ -523,6 +527,125 @@ describe("reconstruire sur l'original", () => {
     expect(await back).toBe(false);
     expect(Source.all).toHaveLength(2);
     expect(fluid.onScreen).not.toBeNull();
+  });
+});
+
+describe("changer de piste pendant une version allégée", () => {
+  /** L'original rouvert sur l'autre piste : un second remultiplexeur, dont le son se nomme autrement. */
+  const reopened = () => {
+    const next = Object.assign(original(), { sameDelayAs: vi.fn() });
+    const opening = vi.spyOn(paths, "choosePlaybackPath").mockImplementation(async () => ({ path: "remux", remuxer: next, plan: { ...PLAN, audioMimeType: AC3 } }) as unknown as ChosenPath);
+    return { next, opening };
+  };
+  const onLight = async () => {
+    const bench = await playing();
+    await bench.fluid.rebuild(light(2000).session);
+    await until(() => bench.fluid.leadS > 12, "l'avance se refait");
+    return bench;
+  };
+
+  it("la version qui porte l'autre piste prend la place à la seconde exacte, et rien de l'original n'est lu", async () => {
+    const { opening } = reopened();
+    const { video, playback, fluid, remuxer, onError } = await onLight();
+    video.advance(103.4);
+    const { asked } = remuxer;
+    expect(await fluid.rebuild(light(5000).session, { track: OTHER.number })).toBe(true);
+    await until(() => fluid.joins === 2, "posée");
+    expect(video.currentTime).toBe(103.4);
+    expect(labels()).toEqual([5034, 5034]);
+    expect([playback.currentAudioTrack, fluid.track]).toEqual([OTHER.number, OTHER.number]);
+    expect([opening.mock.calls.length, remuxer.asked - asked]).toEqual([0, 0]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("l'original revient avec cette piste, sur le décalage déjà dans le tampon, et l'ancien est fermé", async () => {
+    const { next, opening } = reopened();
+    const { video, fluid, remuxer } = await onLight();
+    await fluid.rebuild(light(5000).session, { track: OTHER.number });
+    await until(() => fluid.leadS > 12, "l'avance se refait");
+    expect(fluid.needsRebuild(null)).toBe(true);
+    expect(await fluid.stage((seconds) => seconds >= 8)).toBe(true);
+    expect(opening).toHaveBeenCalledTimes(1);
+    expect(opening.mock.calls[0][0].audioTrack).toBe(OTHER);
+    expect(next.sameDelayAs).toHaveBeenCalledWith(remuxer);
+    expect(remuxer.close).toHaveBeenCalledTimes(1);
+    const staged = next.seeks.at(-1)!;
+    const back = fluid.rebuild(null);
+    video.advance(staged + DELAY + 1);
+    expect(await back).toBe(true);
+    await until(() => fluid.joins === 3, "revenue");
+    expect(now().sourceBuffers[1].type).toBe(AC3);
+    expect(labels()).toEqual([1000 + staged, 1000 + staged]);
+    expect(fluid.sound).toEqual({ mime: AC3, copied: true });
+  });
+
+  it("revenue à la première piste avant tout essai : l'original n'a rien à rouvrir", async () => {
+    const { opening } = reopened();
+    const { fluid } = await onLight();
+    await fluid.rebuild(light(5000).session, { track: OTHER.number });
+    await until(() => fluid.leadS > 12, "l'avance se refait");
+    await fluid.rebuild(light(6000).session, { track: SOUND.number });
+    await until(() => fluid.leadS > 12, "l'avance se refait encore");
+    expect(await fluid.stage((seconds) => seconds >= 8)).toBe(true);
+    expect(opening).not.toHaveBeenCalled();
+  });
+
+  it("l'ouverture de l'original coupée par le réseau se retentera ; une piste refusée passe la main", async () => {
+    const { fluid, onError } = await onLight();
+    await fluid.rebuild(light(5000).session, { track: OTHER.number });
+    await until(() => fluid.leadS > 12, "l'avance se refait");
+    const opening = vi.spyOn(paths, "choosePlaybackPath").mockRejectedValueOnce(new ReadAbandoned());
+    expect(await fluid.stage(() => true)).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    opening.mockRejectedValueOnce(new Error("Aucun chemin de lecture disponible"));
+    expect(await fluid.stage(() => true)).toBe(false);
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining("Aucun chemin"), "playback");
+  });
+
+  it("la piste change encore pendant que l'original s'ouvre : ce qui s'ouvrait est fermé", async () => {
+    const { next, opening } = reopened();
+    const { fluid } = await onLight();
+    await fluid.rebuild(light(5000).session, { track: OTHER.number });
+    await until(() => fluid.leadS > 12, "l'avance se refait");
+    let go = () => {};
+    opening.mockImplementation(() => new Promise((resolve) => (go = () => resolve({ path: "remux", remuxer: next, plan: PLAN } as unknown as ChosenPath))));
+    const staged = fluid.stage(() => true);
+    await fluid.rebuild(light(6000).session, { track: SOUND.number });
+    go();
+    expect(await staged).toBe(false);
+    expect(next.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("rendue pendant que la lecture en cours s'arrête : elle ne prend pas la place, celle qui joue continue", async () => {
+    const { fluid, video, onError } = await onLight();
+    const before = fluid.onScreen;
+    expect(await fluid.rebuild(light(5000).session, { track: OTHER.number, cancelled: () => true })).toBe(false);
+    expect(await fluid.toLight(light(6000).session, true, () => true)).toBe(false);
+    for (let at = 101; at < 110; at += 1) {
+      video.advance(at);
+      await pause(2);
+    }
+    await until(() => fluid.leadS > 12, "l'avance se refait");
+    expect([fluid.onScreen, fluid.track]).toEqual([before, SOUND.number]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("suspendue, la version qui joue ne demande plus rien ; reprise, elle continue sans trou", async () => {
+    const { fluid, video } = await playing();
+    await fluid.rebuild(light(2000).session);
+    await until(() => fluid.leadS > 12, "l'avance se refait");
+    fluid.suspendLight(true);
+    await pause(30);
+    const sent = () => now().sourceBuffers[0].labels.length;
+    const length = sent();
+    for (let at = 101; at < 108; at += 1) {
+      video.advance(at);
+      await pause(2);
+    }
+    expect(sent()).toBe(length);
+    fluid.suspendLight(false);
+    await until(() => sent() > length && fluid.leadS > 12, "l'avance se refait");
+    expect(now().sourceBuffers[0].ranges).toHaveLength(1);
   });
 });
 

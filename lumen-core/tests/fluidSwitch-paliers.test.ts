@@ -42,6 +42,8 @@ class Session {
   close = () => {};
 }
 const opened: Session[] = [];
+/** Les listes qui ne s'ouvrent pas. */
+const refused = new Set<string>();
 /** Ce que la négociation et la liste demandent au lien ; vide, elles ne coûtent que du temps. */
 let small: ((bits: number) => Promise<void>) | null = null;
 vi.mock("../src/engine/lightSession", () => ({
@@ -49,6 +51,7 @@ vi.mock("../src/engine/lightSession", () => ({
     open: async (url: string) => {
       await small?.(0.8e6);
       await new Promise((resolve) => setTimeout(resolve, 3000));
+      if (refused.has(url)) throw new Error("liste refusée");
       const session = new Session(url);
       opened.push(session);
       return session;
@@ -774,6 +777,89 @@ it("un départ retenu sur un lien qui se mesure bas ne prépare rien quand le li
   await w.run(40, 24);
   expect(w.asked).toEqual([]);
   w.fluidSwitch.close();
+});
+
+// iPhone, 4G à 3 Mb/s, film de 64 (28/12/2026) : la version préparée pendant l'ouverture était prête à 15 s, et jetée ; première image à 42 s.
+describe("la version préparée pendant l'ouverture, reprise", () => {
+  const STEP = { targetBps: 1_500_000, tier: 1 };
+  const given = (url = "1500000:mp4a") => ({ manifestUrl: url, stop: vi.fn() });
+
+  it("lue sans rien redemander, et prise dès qu'elle est là", async () => {
+    const w = world({ opening: 0, need: 64e6 });
+    await w.run(0.5, 3);
+    const version = given();
+    expect(w.fluidSwitch.adopt(STEP, version)).toBe(true);
+    await w.until(() => w.passages.length > 0, 3, 15);
+    expect([w.to()[0], w.asked, version.stop.mock.calls.length]).toEqual(["1.5", [], 0]);
+    w.fluidSwitch.close();
+    expect(version.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("refusée si l'original a déjà de l'avance, ou si une version se prépare", async () => {
+    const ahead = world({ opening: 12 });
+    await ahead.run(0.5, 3);
+    expect(ahead.fluidSwitch.adopt(STEP, given())).toBe(false);
+    ahead.fluidSwitch.close();
+    const busy = world({ opening: 0, need: 64e6 });
+    await busy.until(() => busy.asked.length > 0, 3, 10);
+    expect(busy.fluidSwitch.adopt(STEP, given())).toBe(false);
+    busy.fluidSwitch.close();
+  });
+
+  it("inutilisable : rendue une fois, une autre est demandée aussitôt, sans compter d'échec", async () => {
+    const w = world({ opening: 0, need: 64e6 });
+    await w.run(0.5, 3);
+    const version = given("1500000:inconnu");
+    refused.add(version.manifestUrl);
+    w.fluidSwitch.adopt(STEP, version);
+    await w.until(() => w.passages.length > 0, 3, 25);
+    expect([version.stop.mock.calls.length, w.asked.length, w.fluidSwitch.usable]).toEqual([1, 1, true]);
+    w.fluidSwitch.close();
+    refused.clear();
+  });
+
+  it.each([0.5, 1.5, 2.5])("le lien revient après %s s : l'original part, elle est rendue une fois", async (after) => {
+    const w = world({ opening: 0, need: 64e6 });
+    await w.run(0.5, 3);
+    const version = given();
+    w.fluidSwitch.adopt(STEP, version);
+    await w.run(after, 3);
+    await w.run(30, 200);
+    expect([w.to(), w.frozen() < after + 2.5]).toEqual([[], true]);
+    w.fluidSwitch.close();
+    expect(version.stop).toHaveBeenCalledTimes(1);
+  });
+
+  // La règle ne naît qu'au premier tour, une demi-seconde après l'ouverture : reprise avant, l'original était suspendu d'emblée.
+  it("reprise avant le premier tour, puis le lien revient : l'original part, jamais suspendu", async () => {
+    const w = world({ opening: 0, need: 64e6 });
+    w.fluidSwitch.adopt(STEP, given());
+    await w.run(1.5, 3);
+    await w.run(30, 200);
+    expect([w.to(), w.suspensions.includes(true)]).toEqual([[], false]);
+    w.fluidSwitch.close();
+  });
+
+  it("le film quitté pendant sa reprise : rendue une fois", async () => {
+    const w = world({ opening: 0, need: 64e6 });
+    const version = given();
+    w.fluidSwitch.adopt(STEP, version);
+    w.fluidSwitch.close();
+    await w.run(10, 3);
+    expect(version.stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+// La relecture du 29/12/2026 : l'original suspendu dès quatre secondes ne pouvait plus montrer que le lien était bon.
+describe.each([20e6, 64e6])("un départ lent, puis un bon lien, film de %s", (need) => {
+  it.each([4.7, 5.5, 6.5])("trois Mb/s pendant %s s : l'original, pas de version allégée", async (slow) => {
+    const w = world({ opening: 0, need });
+    await w.run(slow, 3);
+    await w.run(30, 100);
+    expect(w.to()).toEqual([]);
+    expect(w.frozen()).toBeLessThan(slow + 1.5);
+    w.fluidSwitch.close();
+  });
 });
 
 it("rien d'arrivé en huit secondes d'ouverture : la plus légère d'emblée, jamais 1,5 qu'il faudrait redemander", async () => {

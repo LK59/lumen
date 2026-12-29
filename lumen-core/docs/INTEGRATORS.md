@@ -18,6 +18,16 @@ remembers about a browser is tied to it. If your own type check covers these sou
 TypeScript 6: version 5.9 reports two errors in `audioTranscode.ts`, the same ones since before 0.1.18.0.
 A host that remembers which files were refused should forget them at each update.
 
+## 0.1.23.0
+
+Nothing changes without `fluid: true`, and nothing has to be edited.
+
+- **New**: `FluidSwitch.changeTrack(track)`, for a viewer who picks another audio track while a lighter version plays or is being
+  prepared (`fluid.trackStep` is then not `null`). `track` is the track's number in the file. Your `negotiate` must ask for the track the viewer
+  has just picked: store it before the call. The promise gives a `TrackChange` (new exported type): on `"original"` or `"failed"`, reopen the
+  file on that track as you do today; on the others, there is nothing to do. The previous track is still heard for a few seconds: show that the choice is taken.
+- **Behaviour**, with `fluid: true`: on a link far too weak for the file, the lighter version prepared during the opening is kept and used.
+
 ## 0.1.22.0
 
 **Breaking, types only.** At run time existing code keeps working.

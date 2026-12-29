@@ -242,6 +242,8 @@ while ((Date.now() - t0) / 1000 < DURATION) {
       await page.evaluate(() => ((window.__banc.pause = true), document.querySelector("video")?.pause()));
       setTimeout(() => void page.evaluate(() => ((window.__banc.pause = true), document.querySelector("video")?.play())).catch(() => {}), v * 1000);
     }
+    // `v` : l'index Jellyfin de la piste, comme le menu de jellyfin-web le donne au lecteur.
+    if (kind === "piste") await page.evaluate((index) => window.Lumen.setAudio(index), v);
     if (kind === "rendre") await page.evaluate(() => window.Lumen.leaveForLink());
     if (kind === "saut") {
       await page.mouse.move(600, 300);
@@ -265,8 +267,10 @@ while ((Date.now() - t0) / 1000 < DURATION) {
     } catch {
       // WebKit lève ici quand la source vient de se fermer sur une erreur : c'est ce qu'on mesure, pas une raison d'arrêter.
     }
-    return { dialog, t: v.currentTime, ahead, size: `${v.videoWidth}x${v.videoHeight}`, reader: status?.playing ? (status.source ?? "original") : null, paused: v.paused, error: v.error?.message || v.error?.code || null };
+    return { dialog, trait: !!document.querySelector(".lumenTrackWait"), t: v.currentTime, ahead, size: `${v.videoWidth}x${v.videoHeight}`, reader: status?.playing ? (status.source ?? "original") : null, paused: v.paused, error: v.error?.message || v.error?.code || null };
   });
+  // Le trait d'attente d'une piste son choisie : quand il paraît, quand il s'en va.
+  if ((s.trait ?? false) !== (globalThis.trait ?? false)) say(`=== TRAIT ${(globalThis.trait = s.trait ?? false) ? "paraît" : "ôté"}`);
   // Lumen fermé sans que jellyfin-web ait renégocié : il se rouvre (`rebuild`), ce n'est pas encore l'autre lecteur.
   const key = s.t === undefined ? "aucun lecteur" : `${s.reader ?? (handedOver() ? "jellyfin-web" : "lumen fermé")} ${s.size}`;
   const tick = Date.now();

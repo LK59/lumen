@@ -126,6 +126,8 @@ interface State {
   playback: Playback | null;
   /** La version allégée de secours pour un lien qui faiblit, quand le réglage du plugin la permet. */
   fluid: Fluid | null;
+  /** Ôte le trait d'attente d'une piste son choisie (`showTrackWait`). */
+  trackWait: (() => void) | null;
   /** Arrête la mesure du lien que cette lecture a ouverte. */
   endMeasure: (() => void) | null;
   /** Compte les ouvertures : une ouverture dépassée par la suivante se défait sans rien toucher. */
@@ -377,7 +379,7 @@ class LumenPlayer {
   isLocalPlayer = true;
 
   constructor(deps: Deps) {
-    const state: State = { deps, standby: null, order: null, adopted: null, playback: null, fluid: null, endMeasure: null, opening: 0, verdicts: new Map(), settings: new Map(), recorder: null, recorderServerId: undefined, askedAt: null, element: null, busy: 0, seekTarget: null, steps: {}, stepsFrom: 0, offered: null, current: null, rebuilds: [], rebuilding: null, reopens: 0, pceRetried: false, seekAfterRebuild: null, lastPosition: 0, wasPaused: false, handedOver: false, away: null, linkReturn: new LinkReturn(), returnAt: null, onRangeRefused: null };
+    const state: State = { deps, standby: null, order: null, adopted: null, playback: null, fluid: null, trackWait: null, endMeasure: null, opening: 0, verdicts: new Map(), settings: new Map(), recorder: null, recorderServerId: undefined, askedAt: null, element: null, busy: 0, seekTarget: null, steps: {}, stepsFrom: 0, offered: null, current: null, rebuilds: [], rebuilding: null, reopens: 0, pceRetried: false, seekAfterRebuild: null, lastPosition: 0, wasPaused: false, handedOver: false, away: null, linkReturn: new LinkReturn(), returnAt: null, onRangeRefused: null };
     states.set(this, state);
     instance = this;
     // Dès la construction, et non à l'adoption du lecteur de jellyfin-web : celle-ci n'arrive qu'à la
@@ -792,6 +794,8 @@ function close(state: State, rebuilding = false): void {
     state.endMeasure = null;
   }
   state.fluid = null;
+  state.trackWait?.();
+  state.trackWait = null;
   state.playback = null;
   state.seekTarget = null;
   try {
@@ -1549,7 +1553,8 @@ function watchLink(state: State, engine: Core, element: HTMLVideoElement, item: 
           userId: api.getCurrentUserId(),
           itemId: item.Id!,
           mediaSourceId: source.Id!,
-          audioIndex: source.DefaultAudioStreamIndex ?? null,
+          // Celle qu'on entend, ou celle qu'on vient de demander (`switchAudio`).
+          audioIndex: (state.current?.options.mediaSource ?? source).DefaultAudioStreamIndex ?? null,
           streams: source.MediaStreams,
           targetBps: step.targetBps,
           maxWidth: engine.lighterMaxWidth(step.targetBps),
@@ -1735,6 +1740,27 @@ async function prepareReturn(self: LumenPlayer, away: Away, at: number, signal: 
 }
 
 /**
+ * Un fin trait en haut de l'image tant que la piste choisie n'est pas là : l'ancienne s'entend encore plusieurs secondes sur un
+ * lien faible, et rien ne disait que le choix était pris (29/12/2026). Pas avant 300 ms : un changement rapide ne montre rien.
+ * Rend de quoi l'ôter.
+ */
+function showTrackWait(element: HTMLElement): () => void {
+  let line: HTMLElement | null = null;
+  const timer = setTimeout(() => {
+    line = document.createElement("div");
+    line.className = "lumenTrackWait";
+    line.setAttribute("aria-hidden", "true");
+    line.style.cssText = "position:absolute;top:0;left:0;right:0;height:2px;background:#fff;opacity:.35;pointer-events:none;z-index:2";
+    element.parentElement?.append(line);
+    line.animate?.([{ opacity: 0.2 }, { opacity: 0.8 }, { opacity: 0.2 }], { duration: 1600, iterations: Infinity });
+  }, 300);
+  return () => {
+    clearTimeout(timer);
+    line?.remove();
+  };
+}
+
+/**
  * Rouvre le fichier sur une autre piste son, à la position courante, sans repasser par le serveur —
  * voir `canSetAudioStreamIndex`. `index` est celui de Jellyfin ; la source gardée le retient, pour qu'une
  * reconstruction ultérieure rouvre sur la piste choisie et non sur celle de la négociation.
@@ -1746,8 +1772,26 @@ function switchAudio(self: LumenPlayer, index: number): void {
   if (!current || !playback || state.rebuilding !== null) return;
   const source = current.options.mediaSource!;
   const wanted = audioTrackFor(source.MediaStreams, index, playback.audioTracks.map((track) => track.number));
-  if (wanted === null || wanted === playback.currentAudioTrack) return;
+  // Un changement en cours, et le retour à la piste qui joue : c'est encore un ordre, il annule le premier.
+  const { fluid } = state;
+  if (wanted === null || (wanted === playback.currentAudioTrack && !fluid?.trackStep)) return;
   current.options = { ...current.options, mediaSource: { ...source, DefaultAudioStreamIndex: index } };
+  // Une version allégée joue, ou se prépare : le lien ne porte pas le fichier, et le rouvrir figeait l'image dix secondes et plus.
+  // La piste arrive par elle ; le fichier la suivra au retour du lien. Impossible, le chemin ordinaire.
+  if (fluid?.trackStep) {
+    state.trackWait?.();
+    const shown = (state.trackWait = showTrackWait(current.element));
+    void fluid.changeTrack(wanted).finally(shown).then((outcome) => {
+      if (outcome !== "original" && outcome !== "failed") return;
+      if (state.fluid === fluid && state.current === current && state.playback === playback && state.rebuilding === null) reopenOnAudio(self, current, playback);
+    });
+    return;
+  }
+  reopenOnAudio(self, current, playback);
+}
+
+function reopenOnAudio(self: LumenPlayer, current: NonNullable<State["current"]>, playback: Playback): void {
+  const state = states.get(self)!;
   const seconds = reopenAt(state, playback);
   const startedAt = performance.now();
   const recorder = state.recorder;
@@ -1757,8 +1801,11 @@ function switchAudio(self: LumenPlayer, index: number): void {
   // Mesuré comme un changement de flux par renégociation : de l'ordre à la première image de la nouvelle
   // source (l'ancienne vient d'être fermée, plus aucune image n'en sort).
   state.busy += 1;
+  state.trackWait?.();
+  const shown = (state.trackWait = showTrackWait(current.element));
   void nextFrame(current.element, 60_000).then((at) => {
     state.busy -= 1;
+    shown();
     if (state.recorder === recorder && at !== null) recorder?.frame(at - startedAt);
   });
 }
@@ -1875,7 +1922,7 @@ window.addEventListener("pagehide", (event) => {
 /** Pour les bancs et le diagnostic : ce que le pont est en train de faire, sans rien pouvoir y changer. */
 w.Lumen = {
   config,
-  ...(config.bench ? { leaveForLink: () => instance && handOver(instance as LumenPlayer, "network", true) } : {}),
+  ...(config.bench ? { leaveForLink: () => instance && handOver(instance as LumenPlayer, "network", true), setAudio: (index: number) => instance && switchAudio(instance as LumenPlayer, index) } : {}),
   trace: () => core?.then((engine) => engine.traceText()) ?? Promise.resolve(""),
   status() {
     const state = instance ? states.get(instance) : null;

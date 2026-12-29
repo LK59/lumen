@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/LK59/lumen/main/plugin/logo.png",
     "versions": [
       {
+        "version": "0.1.23.0",
+        "changelog": "With the lighter version on slow connections (beta, off by default), another audio track now arrives without reopening the file, and a film opened on a very weak connection starts sooner. A thin line at the top shows when a chosen audio track is on its way.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/LK59/lumen/main/releases/lumen_0.1.23.0.zip",
+        "checksum": "84cc8992211b0e219be9ea65e4cd1567",
+        "timestamp": "2026-12-29T07:45:37Z"
+      },
+      {
         "version": "0.1.22.0",
         "changelog": "New setting, off by default (beta): on a connection too slow for the file, Lumen moves to a lighter version made by the server without interrupting the film, and returns to the file when the connection recovers.",
         "targetAbi": "10.10.0.0",

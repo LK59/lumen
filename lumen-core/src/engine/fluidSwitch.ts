@@ -1,4 +1,5 @@
 import {
+  HOPELESS_SHARE,
   FluidPolicy,
   STAGE_ABORT_LEAD_S,
   STALLED_LEAD_S,
@@ -31,7 +32,7 @@ import { NetworkUnavailable } from "./byteSource";
 import { RELOAD_LEAD_S } from "./dualReader";
 import { segmentIndexAt } from "./lightSegments";
 import { LightSession } from "./lightSession";
-import type { RemuxPlayback } from "./remuxPlayback";
+import type { RebuildMore, RemuxPlayback } from "./remuxPlayback";
 
 /**
  * La bascule fluide : pendant que le film joue, elle prépare une version allégée quand l'avance fond,
@@ -52,14 +53,15 @@ const PREPARE_LIMIT_MS = 45_000;
 /** Un lien muet ne dit rien de la demande : elle est refaite, sans compter ce temps ni l'échec. */
 const ASK_AGAIN_MS = 1_000;
 const ASK_LIMIT_MS = 20_000;
+/** Changer de piste pendant une version allégée : ce que la suivante a pour arriver, puis ce qu'un lien muet y ajoute au plus. */
+const TRACK_LIMIT_MS = 30_000;
+const TRACK_SILENT_LIMIT_MS = 60_000;
 /** Deux échecs, et la bascule d'avant reprend la main jusqu'à la fin du film. */
 const MAX_FAILURES = 2;
 /** Un raccord demandé et jamais posé : le segment n'est pas venu. */
 const JOIN_LIMIT_MS = 20_000;
 /** Une préparation sans réponse pendant que l'avance fond : l'original tient le lien. */
 const CROWDED_MS = 3_000;
-/** Sous cette part du besoin, un morceau de l'original prend plus de quatre fois le temps qu'il fait jouer. */
-const HOPELESS_SHARE = 0.25;
 /** Plus tôt, un creux de cinq secondes coupait l'original alors que ses huit secondes d'avance y suffisaient. */
 const CUT_LEAD_S = 3;
 
@@ -90,6 +92,16 @@ export interface FluidHost {
 
 export type FluidState = "original" | "light";
 
+/**
+ * Ce qu'est devenu un changement de piste demandé pendant une version allégée :
+ * - `done` : elle joue, sur la nouvelle piste ;
+ * - `unchanged` : c'était déjà celle qu'on entend ;
+ * - `original` : l'original joue et le restera, à l'hôte de reconstruire comme pour tout changement ;
+ * - `replaced` : un autre changement, ou un autre lecteur, a pris la suite ;
+ * - `failed` : à la bascule d'avant de porter la piste.
+ */
+export type TrackChange = "done" | "unchanged" | "original" | "replaced" | "failed";
+
 /** Ce que le panneau technique montre de la bascule, lu à chaque tour : ce qui est à l'écran, ce qui arrive, ce qui suit. */
 export interface FluidLive {
   /** La version allégée **à l'écran** ; `null` : l'original. */
@@ -118,7 +130,7 @@ export type FluidNext =
 
 /**
  * Cette version ne conviendra jamais à ce lecteur : inutile de la redemander. La bascule fluide s'efface aussitôt, et l'autre
- * (§78) prend la main. Comptée comme un échec ordinaire, elle était redemandée une minute après, le film arrêté.
+ * prend la main. Comptée comme un échec ordinaire, elle était redemandée une minute après, le film arrêté.
  */
 export class LightUnfit extends Error {}
 /** Le son d'origine ne tient pas dans ce palier, et ce lecteur n'en prendrait pas un autre en route (WebKit) : l'AAC, lui, tiendra. */
@@ -147,6 +159,10 @@ interface Preparation {
   arrived?: boolean;
   /** Plus lourde que celle qui joue : rien ne presse, et son échec ne coûte rien. */
   raising: boolean;
+  /** Demandée pour cette autre piste du fichier (`changeTrack`), à partir de la tête et non du bout de l'avance. */
+  track?: number;
+  /** Déjà négociée pendant l'ouverture (`adopt`). */
+  given?: Negotiated;
 }
 
 /** Une version dépassée avant d'avoir servi : le débit lu, et ce qui la remplace. */
@@ -267,6 +283,10 @@ export class FluidSwitch {
   private trying = false;
   /** L'original est suspendu, morceau en route compris — voir `clearTheWay`. */
   private cut = false;
+  /** Le changement de piste en cours. Le suivant l'interrompt ; rien d'autre ne se décide pendant ce temps. */
+  private change: { track: number; abort: AbortController; done: Promise<TrackChange> } | null = null;
+  /** La version demandée pour ce changement. */
+  private changing: Preparation | null = null;
   private lightSince: number | null = null;
   private lightMs = 0;
   worstJoinMs = 0;
@@ -283,6 +303,14 @@ export class FluidSwitch {
   /** Le palier qui joue, ou `null`. */
   get step(): LighterStep | null {
     return this.playing?.step ?? null;
+  }
+  /**
+   * Le palier sur lequel changer de piste : celui qui joue, ou celui qui se prépare parce que le lien ne porte pas l'original. Refait sur
+   * l'original, le lecteur perdait son avance et la version presque prête : dix à dix-neuf secondes figées (29/12/2026).
+   */
+  get trackStep(): LighterStep | null {
+    const coming = this.preparation?.state !== "failed" && !this.recovered() ? this.preparation?.step : null;
+    return this.playing?.step ?? this.changing?.step ?? coming ?? null;
   }
   /** Pour le panneau technique. */
   live(): FluidLive {
@@ -344,9 +372,14 @@ export class FluidSwitch {
     const state = this.preparation?.state;
     const waiting = !this.playing && !this.paused(video) && (state === "running" || state === "ready");
     let wanted = waiting && this.cut && (this.cutLinkBps() ?? 0) < needBps;
-    if (waiting && !this.cut && fluid.leadS <= CUT_LEAD_S) {
+    // Rien n'est encore arrivé : un départ lent n'est pas un lien lent. Coupé, l'original ne pouvait plus montrer que le lien était bon, et
+    // cinq secondes à 3 Mb/s devant cent finissaient en 1,5 (29/12/2026).
+    // Reprise avant le premier tour, la règle n'existe pas encore : c'est aussi le tout début.
+    const early = !this.policy || (!this.policy.led && !this.policy.openingStalled(performance.now() / 1000));
+    if (waiting && !this.cut && !early && fluid.leadS <= CUT_LEAD_S) {
       const { bps, quiet } = this.link();
-      wanted = quiet || bps === null || bps < HOPELESS_SHARE * needBps;
+      // La moyenne garde le début lent d'un lien qui vient de se remettre : les deux dernières secondes suffisent à le montrer.
+      wanted = quiet || bps === null || Math.max(bps, this.latestBps() ?? 0) < HOPELESS_SHARE * needBps;
     }
     if (wanted !== this.cut) this.cut = fluid.suspendOriginal(wanted);
   }
@@ -381,6 +414,14 @@ export class FluidSwitch {
     return this.host.measure(seconds * 1000)?.bytes ?? 0;
   }
 
+  /**
+   * Le lien a travaillé ces deux dernières secondes, ou se tait. Une liste de deux cents kilooctets, seule sur une 4G de 3 Mb/s, finit
+   * avant que la connexion ait pris sa vitesse : lue à 0,9, elle faisait jeter une version à 1,7 presque prête (iPhone, 28/12/2026).
+   */
+  private receiving(): boolean {
+    return (this.host.measure(LATEST_MS)?.receivingMs ?? 0) >= LATEST_MS / 2 || this.link().quiet;
+  }
+
   private latestBps(): number | null {
     const latest = this.host.measure(LATEST_MS);
     return latest && latest.receivingMs >= 200 && latest.bytes >= MIN_RECEIVED_BYTES / 8 ? linkBps(latest) : null;
@@ -395,6 +436,12 @@ export class FluidSwitch {
   /** Le lien porte de nouveau l'original, largement : le creux est passé. */
   private recovered(): boolean {
     return (this.latestBps() ?? 0) >= STAGE_RATIO * Math.max(this.host.needBps() ?? Infinity, this.host.playback()?.fluid?.sceneBps ?? 0);
+  }
+
+  /** Mesuré, et sous le quart du film. */
+  private hopeless(): boolean {
+    const bps = this.latestBps() ?? this.linkBps();
+    return bps !== null && bps < HOPELESS_SHARE * (this.host.needBps() ?? 0);
   }
 
   /** Pendant une version allégée : ce que ses segments ont montré, s'ils ont montré mieux. */
@@ -424,7 +471,7 @@ export class FluidSwitch {
         this.segments.look(this.playing, { moved, shared: this.trying, measure: (ms) => host.measure(ms) });
       }
       if (!this.closed) this.clearTheWay();
-      if (this.closed || this.busy || !fluid || !video || !needBps || host.blocked()) return;
+      if (this.closed || this.busy || this.change || !fluid || !video || !needBps || host.blocked()) return;
       this.policy ??= new FluidPolicy(needBps);
       const { playing } = this;
       if (!host.allowed()) {
@@ -455,7 +502,7 @@ export class FluidSwitch {
       const link = this.link();
       // La liste de la version en préparation est souvent la première chose à arriver, donc à mesurer, après une chute. Trop lente,
       // le film presque arrêté : mieux vaut repartir plus bas que d'attendre un encodage qui ne passera pas.
-      if (preparation?.state === "running" && !preparation.raising && !this.restarted && this.starved(this.stepBps())) {
+      if (preparation?.state === "running" && !preparation.raising && !this.restarted && this.receiving() && this.starved(this.stepBps())) {
         const bps = this.stepBps();
         const lower = this.lighter(bps, needBps, preparation.step);
         if (lower && lower.targetBps < preparation.step.targetBps) {
@@ -522,7 +569,7 @@ export class FluidSwitch {
   // ——— préparer ———
 
   /** `chosen` : déjà décidé — une montée, ou ce qui remplace une version dépassée. Sinon, le palier d'en dessous. */
-  private prepare(linkBps: number | null, needBps: number, chosen: LighterStep | null = null): void {
+  private prepare(linkBps: number | null, needBps: number, chosen: LighterStep | null = null, given?: Negotiated): void {
     const ready = this.preparation?.state === "ready" ? this.preparation : null;
     if (this.preparation && !ready) return;
     const { playing } = this;
@@ -537,9 +584,9 @@ export class FluidSwitch {
     // Avance courte sur un lien tombé : de même, elle serait vide avant que ces morceaux servent.
     const short = (fluid?.leadS ?? Infinity) <= URGENT_EMPTY_IN_S;
     const fell = this.policy?.settled === true && (linkBps === null || (short && linkBps < needBps));
-    const alone = playing !== null || fell || this.silent() || this.starved(linkBps);
+    const alone = playing !== null || given !== undefined || fell || this.silent() || this.starved(linkBps);
     if (!playing) fluid?.yieldLink(true, alone);
-    const preparation: Preparation = { step, state: "running", opened: null, startedAt: performance.now(), readyMs: null, cancelled: false, abort: new AbortController(), raising };
+    const preparation: Preparation = { step, state: "running", opened: null, startedAt: performance.now(), readyMs: null, cancelled: false, abort: new AbortController(), raising, ...(given ? { given } : {}) };
     this.preparation = preparation;
     this.clearTheWay();
     this.host.log().note(`${raising ? "montée" : "allégée"} préparée d'avance à ${Math.round(this.lastHead)} s : ${mbps(step.targetBps)} Mb/s (${mbps(linkBps)}/${mbps(needBps)})`);
@@ -575,6 +622,8 @@ export class FluidSwitch {
         clearInterval(limit);
         // Remplacée en route : c'est à la suivante de rendre le lien.
         if (!this.playing && (this.preparation === preparation || !this.preparation)) fluid?.yieldLink(false);
+        // Reprise de l'ouverture : rien ne joue, et le lien est toujours aussi lent. Sinon la règle décide, sur ce qu'il montre.
+        if (given && preparation.state === "ready" && this.preparation === preparation && fluid && fluid.leadS <= STALLED_LEAD_S && this.hopeless()) void this.goLight(true);
         // L'avance courte n'attend pas le tour suivant.
         if (preparation.state === "ready") this.tick();
       });
@@ -636,26 +685,31 @@ export class FluidSwitch {
       try {
         return await this.open(preparation);
       } catch (error) {
+        // Celle de l'ouverture ne convient plus : sa séance est rendue, et on demande la nôtre, sans compter d'échec.
+        if (preparation.given && !preparation.cancelled && preparation.state === "running" && !this.closed) {
+          preparation.given = undefined;
+          continue;
+        }
         if (!networkError(error) || !this.silent() || preparation.cancelled || preparation.state !== "running" || this.closed) throw error;
         await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS));
       }
     }
   }
 
-  private async open({ step, raising, abort }: Preparation): Promise<Opened> {
+  private async open({ step, raising, abort, track, given }: Preparation): Promise<Opened> {
     const { host } = this;
     const fluid = host.playback()?.fluid;
     if (!fluid) throw new Error("lecteur parti");
     // Là où la version allégée commencera : au bout de ce qui est déjà là. L'encodeur part de cet endroit.
-    const at = fluid.joinTargetS;
-    const own = soundAsked(fluid.sound);
+    const at = track === undefined ? fluid.joinTargetS : fluid.headS;
+    const own = soundAsked((track === undefined ? null : fluid.soundOf(track)) ?? fluid.sound);
     const aac = own && { codec: "aac", copied: false };
     const ask = (sound: typeof own) => host.negotiate(step, at, sound, AbortSignal.timeout(this.silent() ? ASK_LIMIT_MS : PREPARE_LIMIT_MS));
-    const { manifestUrl, stop } = await ask(this.rebuilt || lighterAudioBps(step.targetBps) !== null ? aac : own).catch((error: unknown) => {
+    const { manifestUrl, stop } = given ?? (await ask((this.rebuilt && track === undefined) || lighterAudioBps(step.targetBps) !== null ? aac : own).catch((error: unknown) => {
       // Une descente vaut une coupure courte ; une montée, jamais.
       if (error instanceof SoundTooHeavy && !raising) return ask(aac);
       throw error;
-    });
+    }));
     if (abort.signal.aborted) {
       stop();
       throw new Error("préparation rendue");
@@ -702,12 +756,25 @@ export class FluidSwitch {
 
   // ——— basculer ———
 
+  /**
+   * L'ouverture a été si lente qu'une version allégée se prépare déjà, et le lecteur vient de s'ouvrir : elle est lue ici. Jetée,
+   * il fallait attendre huit secondes, puis tout redemander : première image à 42 s sur une 4G de 3 Mb/s, pour une version prête à 15
+   * (iPhone, 28/12/2026). Seulement sur un lien qui ne porte pas le quart du film : au-dessus, l'original a peut-être de quoi partir.
+   */
+  adopt(step: LighterStep, given: Negotiated): boolean {
+    const fluid = this.host.playback()?.fluid;
+    const needBps = this.host.needBps();
+    if (!this.usable || !fluid || !needBps || this.busy || this.change || this.playing || this.preparation || fluid.leadS > STALLED_LEAD_S) return false;
+    this.prepare(null, needBps, step, given);
+    return true;
+  }
+
   /** Un blocage visible, ou un saut sans image : si une version allégée est prête, elle est prise tout de suite. */
   urgent(): boolean {
     if (!this.usable) return false;
     // Plus lourde que celle qui se bloque : la prendre maintenant serait le contraire de ce qu'il faut.
     if (!this.busy && this.preparation?.raising) this.dropRaise("le film se bloque");
-    if (this.busy || this.preparation?.state === "running") return true;
+    if (this.busy || this.change || this.preparation?.state === "running") return true;
     if (this.preparation?.state === "ready") {
       void this.goLight(true);
       return true;
@@ -789,7 +856,11 @@ export class FluidSwitch {
         if (instead) return;
         if (this.closed || preparation.cancelled || this.host.playback()?.fluid !== fluid) return;
       }
-      const change = rebuild ? () => rebuildOn(fluid, opened.session) : () => fluid.toLight(opened.session, reload);
+      // Le lien est revenu pendant l'attente de ce segment : rien n'a encore joué, l'original part plus vite que ce rechargement.
+      if (!before && this.policy?.led === false && this.recovered()) return;
+      // Rendue pendant que la lecture en cours s'arrête (la piste change) : sa séance est déjà fermée, elle ne doit plus prendre la place.
+      const cancelled = () => preparation.cancelled;
+      const change = rebuild ? () => rebuildOn(fluid, opened.session, { cancelled }) : () => fluid.toLight(opened.session, reload, cancelled);
       const joined = await this.joined(fluid, change, () => {
         this.playing = opened;
         this.cut = false;
@@ -820,8 +891,9 @@ export class FluidSwitch {
       this.note(rebuild ? "reconstruite" : reload ? "rechargée" : raising ? "montée" : "allégée", opened.step, from, preparation.readyMs, before?.step);
     } catch (error) {
       if (raising) this.policy?.raiseFailed(performance.now() / 1000);
-      else this.failures = error instanceof LightUnfit ? MAX_FAILURES : this.failures + 1;
-      this.host.log().note(`bascule fluide impossible (${(error instanceof Error ? error.message : String(error)).slice(0, 80)})`);
+      // Rendue en route (un changement de piste) : ses téléchargements coupés ne disent rien d'elle.
+      else if (!preparation.cancelled) this.failures = error instanceof LightUnfit ? MAX_FAILURES : this.failures + 1;
+      if (!preparation.cancelled) this.host.log().note(`bascule fluide impossible (${(error instanceof Error ? error.message : String(error)).slice(0, 80)})`);
       if (this.preparation === preparation && this.playing !== opened) this.cancel("raccord impossible");
     } finally {
       if (!this.playing && !this.holding) fluid.yieldLink(false);
@@ -912,7 +984,7 @@ export class FluidSwitch {
     const watch = setInterval(() => {
       // Tombé sous le besoin, le lien ne prouvera plus rien : un essai commencé juste avant une chute mangeait vingt secondes d'avance.
       const fell = tookS() * 1000 > LATEST_MS && (this.latestBps() ?? Infinity) < (this.host.needBps() ?? 0);
-      if (this.closed || video.seeking || (!forced && !proven && (fell || fluid.leadS < STAGE_ABORT_LEAD_S || tookS() > STAGE_LIMIT_S))) fluid.cancelStage();
+      if (this.closed || this.change || video.seeking || (!forced && !proven && (fell || fluid.leadS < STAGE_ABORT_LEAD_S || tookS() > STAGE_LIMIT_S))) fluid.cancelStage();
     }, 250);
     try {
       const enough = await fluid
@@ -934,7 +1006,7 @@ export class FluidSwitch {
       if (!enough || this.closed || (!forced && !carried)) {
         fluid.cancelStage();
         // Lu surtout en mémoire, l'essai n'a rien montré du lien, ni en bien ni en mal.
-        this.policy?.stageFailed(performance.now() / 1000, wireS >= STAGE_NEAR * stageS || wire < readBytes / 2 || this.silent());
+        this.policy?.stageFailed(performance.now() / 1000, this.change !== null || wireS >= STAGE_NEAR * stageS || wire < readBytes / 2 || this.silent());
         this.host.log().note(`retour à l'original remis (${read.toFixed(1)} s lues en ${stageS.toFixed(1)} s, ${why})`);
         return;
       }
@@ -946,7 +1018,7 @@ export class FluidSwitch {
       // L'image clé préparée est devant : la version allégée joue jusqu'à elle.
       const until = performance.now() + JOIN_LIMIT_MS;
       let joined = false;
-      while (!joined && !this.closed && performance.now() < until && fluid.stageAhead) {
+      while (!joined && !this.closed && !this.change && performance.now() < until && fluid.stageAhead) {
         joined = await this.joined(fluid, () => (rebuild ? rebuildOn(fluid, null) : fluid.toOriginal()), () => {
           this.playing?.stop();
           this.playing = null;
@@ -957,7 +1029,7 @@ export class FluidSwitch {
       }
       if (!joined) {
         fluid.cancelStage();
-        this.policy?.stageFailed(performance.now() / 1000);
+        this.policy?.stageFailed(performance.now() / 1000, this.change !== null);
         this.host.log().note("retour à l'original manqué");
         return;
       }
@@ -979,6 +1051,130 @@ export class FluidSwitch {
     }
   }
 
+  // ——— changer de piste ———
+
+  /**
+   * Le spectateur change de piste pendant une version allégée : la même version est demandée à Jellyfin avec l'autre son, puis la source
+   * est refaite dessus. L'image reste jusque-là, sur ce qui est déjà chargé. Avant, le film passait au lecteur serveur : sur iPhone, la
+   * page se rechargeait, vingt secondes sans image (28/12/2026). L'original, lui, prendra cette piste à l'essai du retour.
+   */
+  changeTrack(track: number): Promise<TrackChange> {
+    // La piste déjà cochée, ou déjà demandée : rien à défaire de ce qui se prépare.
+    if (this.change?.track === track) return this.change.done;
+    if (!this.change && this.host.playback()?.fluid?.track === track) return Promise.resolve("unchanged");
+    this.change?.abort.abort();
+    const own = { track, abort: new AbortController(), done: Promise.resolve<TrackChange>("replaced") };
+    this.change = own;
+    return (own.done = this.runChange(track, own.abort.signal, () => this.closed || this.change !== own));
+  }
+
+  private async runChange(track: number, asked: AbortSignal, replaced: () => boolean): Promise<TrackChange> {
+    /** Le lien est tombé et une plus légère se préparait : autant demander celle-là. */
+    const lower = (this.preparation?.raising ? null : this.preparation?.step) ?? (this.playing ? null : this.changing?.step) ?? null;
+    this.cancel("la piste change");
+    let mine = false;
+    let accepted = false;
+    let late = false;
+    try {
+      // Un passage ou un essai en cours se retire de lui-même, coupé dans ce qu'il attend.
+      while (this.busy && !replaced()) {
+        if (this.trying) this.host.playback()?.fluid?.cancelStage();
+        await pause(50);
+      }
+      if (replaced()) return "replaced";
+      const fluid = this.host.playback()?.fluid;
+      const before = this.playing;
+      const step = lower ?? before?.step;
+      if (!fluid || !step) return "original";
+      if (fluid.track === track) return "unchanged";
+      this.busy = mine = true;
+      const from = fluid.leadS;
+      const began = performance.now();
+      const preparation: Preparation = { step, state: "running", opened: null, startedAt: began, readyMs: null, cancelled: false, abort: new AbortController(), raising: false, track };
+      const { signal } = preparation.abort;
+      // Acceptée, elle joue : la demande suivante ne la coupe plus, elle la remplacera comme n'importe quelle version.
+      const abandon = () => {
+        if (accepted) return;
+        preparation.cancelled = true;
+        preparation.abort.abort();
+      };
+      asked.addEventListener("abort", abandon, { once: true });
+      this.changing = preparation;
+      this.cut = false;
+      const hush = () => (before ? fluid.suspendLight(true) : fluid.suspendOriginal(true));
+      const hushed = hush();
+      this.host.log().note(`piste ${track} demandée à ${Math.round(fluid.headS)} s : ${mbps(preparation.step.targetBps)} Mb/s, ${from.toFixed(1)} s d'avance`);
+      const limit = this.trackLimit(preparation, hushed ? null : hush);
+      try {
+        const opened = await unlessAborted(this.insist(preparation), signal, (late) => late.stop());
+        preparation.opened = opened;
+        preparation.readyMs = Math.round(performance.now() - began);
+        while (!accepted && !signal.aborted && !replaced()) {
+          const change = () => rebuildOn(fluid, opened.session, { track, cancelled: () => signal.aborted });
+          await this.joined(fluid, change, () => {
+            accepted = true;
+            clearInterval(limit);
+            this.playing = opened;
+            this.segments.begin(opened, null);
+            // Le tampon a désormais le son de celle-ci : c'est lui que les suivantes garderont (`soundAsked`).
+            this.rebuilt = false;
+            before?.stop();
+            if (this.closed) opened.stop();
+          });
+          if (!accepted) await pause(200);
+        }
+        if (replaced()) return "replaced";
+        if (!accepted) throw new Error("trop long");
+        this.known.set(opened.session, { step: opened.step, at: fluid.lastJoin?.joinAt ?? null });
+        if (before) this.policy?.trackChanged(performance.now() / 1000);
+        else {
+          this.policy?.switchedToLight(performance.now() / 1000);
+          this.counts.down += 1;
+          this.lightSince ??= performance.now();
+        }
+        this.counts.rebuilt += 1;
+        this.host.changed("light");
+        this.note(`reconstruite sur la piste ${track}`, opened.step, from, preparation.readyMs, before?.step);
+        return "done";
+      } finally {
+        clearInterval(limit);
+        late = preparation.state === "failed" && !asked.aborted;
+        if (!accepted) preparation.opened?.stop();
+      }
+    } catch (error) {
+      if (replaced()) return "replaced";
+      this.host.log().note(`piste ${track} impossible ici (${(error instanceof Error ? error.message : String(error)).slice(0, 80)})`);
+      // Le délai est passé sans réponse : l'original, reconstruit sur ce lien-là, ne partirait pas non plus.
+      return this.playing || (late && !this.recovered()) ? "failed" : "original";
+    } finally {
+      if (mine) this.busy = false;
+      if (!replaced()) {
+        this.change = null;
+        // Renoncé, ou revenu à la piste qui joue : elle reprend où elle en était.
+        this.changing = null;
+        const fluid = this.host.playback()?.fluid;
+        if (!accepted && this.playing) fluid?.suspendLight(false);
+        else if (!accepted) fluid?.suspendOriginal(false);
+      }
+    }
+  }
+
+  /** Au bout de ce temps, le lecteur serveur portera la piste. Ni une page cachée ni une coupure ne comptent comme de la lenteur. */
+  private trackLimit(preparation: Preparation, hush: (() => boolean) | null): ReturnType<typeof setInterval> {
+    let [waitedMs, silentMs] = [0, 0];
+    return setInterval(() => {
+      // Un passage tout juste accepté, pas encore posé, refuse la suspension : ce qui joue gardait la moitié du lien, et la nouvelle piste
+      // courait derrière la tête, vingt-cinq secondes à 3 Mb/s (Chromium, 29/12/2026).
+      if (hush?.()) hush = null;
+      if (this.host.blocked()) return;
+      if (this.silent()) silentMs += TICK_MS;
+      else waitedMs += TICK_MS;
+      if (waitedMs < TRACK_LIMIT_MS && silentMs < TRACK_SILENT_LIMIT_MS) return;
+      preparation.state = "failed";
+      preparation.abort.abort();
+    }, TICK_MS);
+  }
+
   /**
    * Le changement est accepté, puis posé par le segment suivant. Dès qu'il est accepté, le lecteur lit la nouvelle source :
    * il n'y a plus de retour en arrière, même si ce segment tarde. L'avoir cru fermait la version allégée sous le lecteur, et
@@ -986,11 +1182,12 @@ export class FluidSwitch {
    * de `MseSource`, comme pour l'original.
    */
   private async joined(fluid: NonNullable<RemuxPlayback["fluid"]>, change: () => Promise<boolean>, accepted: () => void): Promise<boolean> {
-    const joins = fluid.joins;
+    const { joins } = fluid;
+    const asked = this.change;
     if (!(await change())) return false;
     accepted();
     const until = performance.now() + JOIN_LIMIT_MS;
-    while (fluid.joins === joins && !this.closed && !fluid.gone && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+    while (fluid.joins === joins && !this.closed && this.change === asked && !fluid.gone && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
     this.worstJoinMs = Math.max(this.worstJoinMs, fluid.lastJoin?.tookMs ?? 0);
     return true;
   }
@@ -1026,6 +1223,8 @@ export class FluidSwitch {
     this.closed = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.change?.abort.abort();
+    this.change = null;
     if (this.cut) this.host.playback()?.fluid?.suspendOriginal(false);
     this.cut = false;
     if (this.preparation) giveUp(this.preparation);
@@ -1055,12 +1254,24 @@ export function soundAsked({ mime, copied }: SoundNow): { codec: string; copied:
   return { codec: "aac", copied: copied && codec.startsWith("mp4a") };
 }
 
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Rend la main dès l'abandon, sans attendre une réponse en route ; ce qui arrive après passe par `late`. */
+function unlessAborted<T>(work: Promise<T>, signal: AbortSignal, late: (value: T) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abandon = () => reject(new Error("abandonné"));
+    if (signal.aborted) abandon();
+    signal.addEventListener("abort", abandon, { once: true });
+    work.then((value) => (signal.aborted ? late(value) : resolve(value)), reject);
+  });
+}
+
 const networkError = (error: unknown) => error instanceof NetworkUnavailable || error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError");
 
 /** Une source qui n'a pas pu être refaite ne le sera pas mieux dans une minute : l'autre bascule a la main. */
-async function rebuildOn(fluid: NonNullable<RemuxPlayback["fluid"]>, session: LightSession | null): Promise<boolean> {
+async function rebuildOn(fluid: NonNullable<RemuxPlayback["fluid"]>, session: LightSession | null, more?: RebuildMore): Promise<boolean> {
   try {
-    return await fluid.rebuild(session);
+    return await fluid.rebuild(session, more);
   } catch (error) {
     throw new LightUnfit(`reconstruction : ${error instanceof Error ? error.message : String(error)}`);
   }

@@ -91,6 +91,12 @@ const FAILED_RETURN_S = 180;
  * restait figée jusqu'au retour du lien (28/12/2026). Un bon lien, même mal mesuré, a de l'avance bien avant.
  */
 export const OPENING_STALLED_S = 8;
+/** Et sur un lien qui ne porte pas le quart du film : on prépare plus tôt, sans rien ôter à l'original (`clearTheWay`) : le lien peut encore se révéler bon. */
+export const OPENING_HOPELESS_S = 4;
+/** À condition de porter nettement 1,5 Mbit/s : à 1,3 mesurés, cette version-là passait mal, et il fallait redescendre, l'image figée. */
+const SURE_LIGHT_BPS = 1.9e6;
+/** Sous cette part du besoin, un morceau de l'original prend plus de quatre fois le temps qu'il fait jouer. */
+export const HOPELESS_SHARE = 0.25;
 
 /**
  * D'une version allégée à l'autre, ce sont les segments qui jugent : deux de suite plus lents que leur durée, ou un seul qui n'en
@@ -350,6 +356,10 @@ export class FluidPolicy {
   get led(): boolean {
     return this.everLed;
   }
+  /** Lecteur ouvert depuis `OPENING_STALLED_S`, et toujours rien à jouer. */
+  openingStalled(now: number): boolean {
+    return this.emptySince !== null && now - this.emptySince >= OPENING_STALLED_S;
+  }
 
   /**
    * Le film part. Ce que l'ouverture a fait croire du lien s'oublie : elle se mesure toujours trop basse, et trois secondes de départ
@@ -402,7 +412,8 @@ export class FluidPolicy {
     if (prepared !== "none" || leadS > NEARLY_STOPPED_S) this.askAgain = false;
     if (this.askAgain && !resting && this.slowOrSilent(now, linkBps)) return "prepare";
     this.emptySince = !this.settledLead && leadS <= STALLED_LEAD_S && !tick.idle ? (this.emptySince ?? now) : null;
-    const stuckOpening = this.emptySince !== null && now - this.emptySince >= OPENING_STALLED_S;
+    const hopeless = linkBps !== null && linkBps >= SURE_LIGHT_BPS && linkBps < HOPELESS_SHARE * this.needBps;
+    const stuckOpening = this.emptySince !== null && now - this.emptySince >= (hopeless ? OPENING_HOPELESS_S : OPENING_STALLED_S);
     if (stuckOpening && prepared === "none" && !resting && this.slowOrSilent(now, linkBps)) return "prepare";
     this.silentSince = (linkBps === null || quiet) && !tick.idle ? (this.silentSince ?? now) : null;
     if (this.silentSince !== null && prepared === "none" && !resting) {
@@ -519,6 +530,13 @@ export class FluidPolicy {
     }
     this.lightAt = now;
     this.nextTryAt = now + this.stayS;
+    this.slowSince = null;
+    this.goodSince = null;
+  }
+
+  /** La même version sur une autre piste : l'avance repart de rien, et une montée attend qu'elle se refasse. */
+  trackChanged(now: number): void {
+    this.movedAt = now;
     this.slowSince = null;
     this.goodSince = null;
   }

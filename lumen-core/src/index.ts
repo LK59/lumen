@@ -28,7 +28,7 @@ export { takePceCopyRefusal, notePceCopyWorked } from "./engine/aacPceProbe";
 // par `RemuxPlayback`, le démarre, et le ferme avec lui. Une version qui ne conviendra jamais à ce lecteur se
 // refuse par `LightUnfit` : elle n'est alors demandée qu'une fois. `SoundTooHeavy`, quand seul le son d'origine ne tient
 // pas : la même version est redemandée aussitôt avec un son AAC.
-export { FluidSwitch, LightUnfit, SoundTooHeavy, type FluidHost, type FluidLive, type FluidState, type Negotiated } from "./engine/fluidSwitch";
+export { FluidSwitch, LightUnfit, SoundTooHeavy, type FluidHost, type FluidLive, type FluidState, type Negotiated, type TrackChange } from "./engine/fluidSwitch";
 export { lighterAudioBps, lighterMaxWidth, type LighterStep, type FluidLog } from "./engine/lighter";
 // Safari ne supporte pas qu'un tampon change de codec de son : l'hôte doit le savoir pour ne pas demander une version perdue d'avance.
 export { isWebKit } from "./support/webkitEngine";

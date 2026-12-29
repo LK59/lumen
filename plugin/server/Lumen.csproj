@@ -5,9 +5,9 @@
     <RootNamespace>Lumen.Jellyfin</RootNamespace>
     <AssemblyName>Lumen</AssemblyName>
     <!-- Quatre nombres : Jellyfin compare les versions de plugin ainsi, et nomme le dossier d'après elles. -->
-    <Version>0.1.22.0</Version>
+    <Version>0.1.23.0</Version>
     <!-- Ce que cette version change, en une ligne : repris dans le manifeste du dépôt de plugins. -->
-    <PackageReleaseNotes>New setting, off by default (beta): on a connection too slow for the file, Lumen moves to a lighter version made by the server without interrupting the film, and returns to the file when the connection recovers.</PackageReleaseNotes>
+    <PackageReleaseNotes>With the lighter version on slow connections (beta, off by default), another audio track now arrives without reopening the file, and a film opened on a very weak connection starts sooner. A thin line at the top shows when a chosen audio track is on its way.</PackageReleaseNotes>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

@@ -53,9 +53,24 @@ export class DualReader implements SegmentReader {
   private spans: { from: number; kind: Kind; session: LightSession | null }[] = [{ from: -Infinity, kind: "original", session: null }];
 
   constructor(
-    private readonly original: Remuxer,
-    private readonly plan: RemuxPlan
+    private original: Remuxer,
+    private plan: RemuxPlan
   ) {}
+
+  /**
+   * L'original relu avec une autre piste audio, pendant qu'une version allégée joue : rien de lui n'est dans l'avance, et ce qui en a
+   * été préparé porte l'ancienne piste. Rend l'ancien remultiplexeur, à fermer. `null` : l'original a repris entre-temps.
+   */
+  replaceOriginal(original: Remuxer, plan: RemuxPlan): Remuxer | null {
+    if (!this.light) return null;
+    const before = this.original;
+    this.stageRun += 1;
+    this.staged = [];
+    original.sameDelayAs(before);
+    this.original = original;
+    this.plan = plan;
+    return before;
+  }
 
   get active(): Kind {
     return this.light ? "light" : "original";
