@@ -143,11 +143,11 @@ new ones may be added, so keep a default case.
 
 ## Versions
 
-The package follows the plugin: `lumen-core` 0.1.25 is the engine of Lumen 0.1.25.0. The contract is what the package
+The package follows the plugin: `lumen-core` 0.1.26 is the engine of Lumen 0.1.26.0. The contract is what the package
 exports, nothing else.
 
-- The **third** number changes for fixes and additions: `^0.1.25` receives them.
-- The **second** number changes when code that worked has to be edited: `^0.1.25` does not receive it.
+- The **third** number changes for fixes and additions: `^0.1.26` receives them.
+- The **second** number changes when code that worked has to be edited: `^0.1.26` does not receive it.
 - Each version says what a host can notice in the
   [notes for integrators](https://github.com/LK59/lumen/blob/main/lumen-core/docs/INTEGRATORS.md).
 

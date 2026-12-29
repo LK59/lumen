@@ -7,9 +7,9 @@ tags of this repository. Only [`src/index.ts`](../src/index.ts) is the contract:
 **The rule.** Whatever is added for slow connections is an option, off by default, listed here under *New, off by default*.
 Fixes are not options: the ones a host can notice are under *Behaviour*.
 
-**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.25 is the engine
-of Lumen 0.1.25.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
-be edited: `^0.1.25` never brings you a breaking change. A type that becomes stricter counts as one.
+**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.26 is the engine
+of Lumen 0.1.26.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
+be edited: `^0.1.26` never brings you a breaking change. A type that becomes stricter counts as one.
 
 **When you update**, with npm, there is nothing else to do than install. From the sources, take the engine's whole `src/` at one version, with the four files served as they are
 (`truehdWorker.mjs`, `truehd-wasm.mjs`, `ac3dts-wasm.mjs`, `aac-wasm.mjs`): the bundle and those files go together. Their
@@ -17,6 +17,12 @@ names, and `build.mjs`, have not changed since before 0.1.18.0. Change `configur
 remembers about a browser is tied to it. If your own type check covers these sources, include `src/types/` and use
 TypeScript 6: version 5.9 reports two errors in `audioTranscode.ts`, the same ones since before 0.1.18.0.
 A host that remembers which files were refused should forget them at each update.
+
+## 0.1.26.0
+
+Documentation only: the engine is the same as 0.1.25.0.
+
+- [`OPTIONS.md`](OPTIONS.md) lists every option on one page, and now travels with the npm package, together with `RELAYS.md`.
 
 ## 0.1.25.0
 

@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/LK59/lumen/main/plugin/logo.png",
     "versions": [
       {
+        "version": "0.1.26.0",
+        "changelog": "Documentation only: playback is the same as in 0.1.25. Every option of the engine is now described on one page, included in the npm package.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/LK59/lumen/main/releases/lumen_0.1.26.0.zip",
+        "checksum": "57021373b53d293f86dd4e480bba758c",
+        "timestamp": "2026-12-29T14:26:21Z"
+      },
+      {
         "version": "0.1.25.0",
         "changelog": "More files play in the browser instead of going back to the server: WebM and VP9 video, and MP3, PCM and Vorbis sound, wherever the browser supports them. WebVTT subtitles inside a file are read too. If a browser fails to convert or accept a sound track, Lumen now tries another way before giving up.",
         "targetAbi": "10.10.0.0",
