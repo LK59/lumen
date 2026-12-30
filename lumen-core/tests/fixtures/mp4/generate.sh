@@ -50,7 +50,7 @@ $F $V $A -f lavfi -i sine=frequency=660:sample_rate=48000:duration=1 -i /tmp/fr.
 # The codec records must come out identical.
 $F -i c-hevc-multi.mp4 -map 0 -c copy -c:s srt c-hevc-multi.mkv
 
-# (d) Fragmented: moof/mdat pairs, nothing in the sample tables. Refused, by design.
+# (d) Fragmented: moof/mdat pairs, nothing in the sample tables. Its header also carries the synthetic fragments of webcodecs-fmp4File.test.ts.
 $F $V $X264 -an -pix_fmt yuv420p -movflags frag_keyframe+empty_moov d-fragmented.mp4
 
 # (e) B-frames with signed composition offsets (ctts version 1), no edit-list shift needed.

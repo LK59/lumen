@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumen : sous-titres ASS avec leur style</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 12px; background: #111; color: #ddd; }
+  /* Le parent de la vidéo est positionné : le calque des sous-titres se pose à côté d'elle, dans ce parent. */
+  #stage { position: relative; width: 1280px; max-width: 100%; aspect-ratio: 16 / 9; background: #000; }
+  #stage video { position: absolute; inset: 0; width: 100%; height: 100%; }
+  /* Le texte simple, quand le style n'est pas demandé ou pas possible. */
+  #plain { position: absolute; left: 0; right: 0; bottom: 6%; text-align: center; font-size: 28px; color: #fff; text-shadow: 0 0 4px #000; white-space: pre-line; pointer-events: none; }
+  .row { margin: 8px 0; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<div class="row">
+  <input id="url" size="60" placeholder="/media/film.mkv">
+  <label><input type="checkbox" id="styled"> Sous-titres ASS avec leur style</label>
+  <button id="open">Ouvrir</button>
+  <label>Sous-titres <select id="subs"></select></label>
+  <span id="status"></span>
+</div>
+<div id="stage"><video id="video" playsinline muted></video><div id="plain"></div></div>
+
+<script type="module">
+// La page d'exemple de l'option : le moteur seul, et l'entrée `lumen-ass.js` importée seulement si la case est cochée.
+// Ce qu'il faut retenir : (1) l'import est dynamique, (2) un refus garde le texte simple, (3) le moteur de sous-titres
+// suit la lecture — il se détruit avec elle et se recrée avec la suivante (changement de piste son).
+import { probePlaybackPath } from "./dist/lumen-core.js";
+
+const $ = (id) => document.getElementById(id);
+const video = $("video");
+const params = new URLSearchParams(location.search);
+$("url").value = params.get("url") ?? "";
+$("styled").checked = params.get("styled") === "1";
+// Les commandes natives se dessinent par-dessus l'image : retirées pour les captures des bancs (`controls=0`).
+video.controls = params.get("controls") !== "0";
+
+const state = (window.assTest = { playback: null, renderer: null, mode: "none", refusal: null, open, choose, video });
+let subtitle = null;
+
+async function open({ startSeconds = 0, audioTrackNumber = null } = {}) {
+  state.renderer?.destroy();
+  state.playback?.destroy();
+  state.renderer = state.playback = null;
+  const probe = await probePlaybackPath({ streamUrl: new URL($("url").value, location.href).href, startSeconds, audioTrackNumber, startPaused: true, onError: (m) => ($("status").textContent = m) });
+  const playback = (state.playback = await probe.start(video));
+  if ($("styled").checked) {
+    try {
+      // Rien de l'option n'est téléchargé avant cette ligne.
+      const { styledSubtitles } = await import("./dist/lumen-ass.js");
+      // Un fichier .ass à part (`ass=`) et ses polices (`fonts=`, des adresses séparées par des virgules).
+      const external = params.get("ass") ? [{ id: -1, url: params.get("ass"), fonts: (params.get("fonts") ?? "").split(",").filter(Boolean) }] : [];
+      // Un échec en cours de route (mémoire) : retour au texte simple, sans rien rouvrir.
+      const onFailure = (error) => ((state.refusal = error.code), (state.mode = "plain"), ($("status").textContent = `texte simple (${error.code})`));
+      const canvas2d = params.has("canvas2d") ? params.get("canvas2d") === "1" : undefined;
+      state.renderer = await styledSubtitles({ external, onFailure, canvas2d })(playback, video);
+    } catch (error) {
+      state.refusal = error.code ?? String(error);
+    }
+  }
+  const menu = $("subs");
+  menu.replaceChildren(new Option("aucun", ""), ...playback.subtitleTracks.map((t) => new Option(`${t.number} · ${t.codecId}`, String(t.number))), new Option("fichier à part (.ass)", "-1"));
+  if (subtitle !== null) await choose(subtitle);
+}
+
+/** Une piste : stylée si possible, sinon le texte simple de `subtitleAt`. */
+async function choose(track) {
+  subtitle = track;
+  $("subs").value = track === null ? "" : String(track);
+  state.refusal = null;
+  state.playback.selectSubtitleTrack(track !== null && track > 0 ? track : null);
+  if (state.renderer) {
+    try {
+      await state.renderer.select(track);
+      state.mode = track === null ? "none" : "styled";
+      $("status").textContent = track === null ? "" : "style ASS";
+      return;
+    } catch (error) {
+      // Le code dit pourquoi ; la piste reste lisible en texte simple.
+      state.refusal = error.code ?? String(error);
+      state.refusalMessage = error.message;
+    }
+  }
+  state.mode = track === null ? "none" : "plain";
+  $("status").textContent = state.refusal ? `texte simple (${state.refusal})` : track === null ? "" : "texte simple";
+}
+
+video.addEventListener("timeupdate", () => {
+  const text = state.mode === "plain" ? state.playback?.subtitleAt(video.currentTime) : null;
+  $("plain").textContent = text ? text.replace(/^\{\\an\d\}/, "") : "";
+});
+$("open").onclick = () => open();
+$("subs").onchange = (event) => choose(event.target.value === "" ? null : Number(event.target.value));
+</script>
+</body>
+</html>

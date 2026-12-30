@@ -5,9 +5,9 @@
     <RootNamespace>Lumen.Jellyfin</RootNamespace>
     <AssemblyName>Lumen</AssemblyName>
     <!-- Quatre nombres : Jellyfin compare les versions de plugin ainsi, et nomme le dossier d'après elles. -->
-    <Version>0.1.29.0</Version>
+    <Version>0.1.30.0</Version>
     <!-- Ce que cette version change, en une ligne : repris dans le manifeste du dépôt de plugins. -->
-    <PackageReleaseNotes>When the browser accepts a film's picture but keeps none of it (Firefox for Mac with many HEVC files), Jellyfin's own player now takes over within seconds with a converted picture, instead of loading forever.</PackageReleaseNotes>
+    <PackageReleaseNotes>Fragmented MP4 and MOV files now play through Lumen instead of being handed back, and a seek made just after pausing is no longer undone.</PackageReleaseNotes>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

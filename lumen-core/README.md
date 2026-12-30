@@ -3,7 +3,7 @@
 The engine of Lumen for Jellyfin, on its own. It reads a video file **as it is** from a URL that honours `Range`,
 remuxes it into fragmented MP4 for Media Source Extensions in the browser, and decodes the audio the browser
 cannot play from there (TrueHD, DTS, AC-3, FLAC and others) before re-encoding it with the browser's own
-`AudioEncoder`. It reads MKV, WebM, MP4 and MOV; the [full table](../README.md#what-it-can-play) lists the codecs. The server
+`AudioEncoder`. It reads MKV, WebM, MP4 and MOV, including fragmented files; the [full table](../README.md#what-it-can-play) lists the codecs. The server
 only sends bytes.
 
 To see it play a file of yours: [the demo](https://laterna.fr/en/lumen/demo/). To use it in a project: `npm install @lk59/lumen-core`, then the [five-minute guide](npm-readme.md). This page is for working on
@@ -19,6 +19,8 @@ It knows nothing about the application hosting it. What it asks of its host is i
 | [`docs/ENGINE.md`](docs/ENGINE.md) | The technical reference: how each module works, the rule it follows and the measurement behind it, with diagrams of the engine, of one playback, of the audio chain, of a seek and of a loss |
 | [`docs/OPTIONS.md`](docs/OPTIONS.md) | Every option on one page: its default, its range, code to copy, and the rules to give a coding assistant |
 | [`examples/player.ts`](examples/player.ts) | A complete host, ready to copy: open, play, seek, change track, hand over, destroy |
+| [`docs/PLAYER.md`](docs/PLAYER.md) | The ready-made player: `<lumen-player>` and `LumenPlayer`, a separate entry `@lk59/lumen-core/player` |
+| [`docs/STYLED-SUBTITLES.md`](docs/STYLED-SUBTITLES.md) | ASS/SSA subtitles with their styling, a separate entry `@lk59/lumen-core/ass` |
 | [`docs/RELAYS.md`](docs/RELAYS.md) | Plugging in your server (a lighter version on a slow connection) and your other player: who does what, and the HTTP contract |
 | [`examples/slow-connection.ts`](examples/slow-connection.ts) | Optional: the same host with a lighter version on a slow connection |
 | [`examples/lighter-server/`](examples/lighter-server/server.mjs) | An example of the server side: Node and ffmpeg, no dependency |
@@ -36,6 +38,8 @@ It knows nothing about the application hosting it. What it asks of its host is i
 | `src/engine/` | The engine: containers (Matroska and WebM, MP4 and MOV), remux, Media Source handling, byte source, audio |
 | `src/engine/{truehd,ac3dts,aac}/` | The WebAssembly decoders (FFmpeg) and the worker that runs them |
 | `src/engine/pgs/` | Image subtitles (PGS and VobSub): reading, decoding, placement |
+| `src/player/` | The ready-made player (`<lumen-player>` and `LumenPlayer`), a separate entry `@lk59/lumen-core/player` built on the public API: see [`docs/PLAYER.md`](docs/PLAYER.md) |
+| `src/subtitles-ass/` | Styled ASS/SSA subtitles (libass in a worker), a separate entry `@lk59/lumen-core/ass`, off unless imported: see [`docs/STYLED-SUBTITLES.md`](docs/STYLED-SUBTITLES.md) |
 | `src/support/` | Dependency-free modules the engine uses: browser engine detection, network state, link measurement, audio track choice |
 | `examples/` | Integration examples, type-checked and tested with the engine |
 | `tests/` | The test suite (Vitest) and its fixtures |
@@ -81,7 +85,8 @@ try {
 ```
 
 This is the shortest form. [`examples/player.ts`](examples/player.ts) is the one to copy: it also reopens after a loss, tells a
-refused file from a lost network, changes audio track and shows image subtitles. The lighter version for slow connections is off unless you
+refused file from a lost network, changes audio track and shows image subtitles. ASS subtitles with their styling are a
+separate entry, loaded only by a host that asks: [`docs/STYLED-SUBTITLES.md`](docs/STYLED-SUBTITLES.md). The lighter version for slow connections is off unless you
 ask for it. Both plug in through one small object: [`docs/RELAYS.md`](docs/RELAYS.md).
 
 Three rules of the contract, all shown in [`test-page/index.html`](test-page/index.html):

@@ -176,11 +176,6 @@ describe("parseMp4 — les pistes", () => {
     expect(file.mp4!.tracks.map((t) => t.number)).toEqual([2, 3]);
   });
 
-  it("refuse un MP4 fragmenté en le disant, pour que le lecteur serveur prenne la main", async () => {
-    await expect(parseMp4(source("d-fragmented.mp4"))).rejects.toThrow(/fragmenté/);
-    await expect(openMediaFile(source("d-fragmented.mp4"))).rejects.toThrow(/fragmenté/);
-  });
-
   it("trouve la description à la fin du fichier, sans lire les données", async () => {
     const src = source("b-moov-end.mp4");
     const reads: [number, number][] = [];

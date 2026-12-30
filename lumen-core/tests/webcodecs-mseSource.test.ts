@@ -2008,6 +2008,34 @@ describe("MseSource", () => {
     expect(remuxer.seeks).toEqual([]);
   }, 10_000);
 
+  // `Playback.seek` : la tête ne bouge qu'une fois le saut servi, et la garde de pause l'annulait alors (30/12/2026).
+  it.each([
+    ["un peu après la pause", false],
+    ["dans la même tâche que la pause", true],
+  ])("garde un saut demandé par l'hôte juste après un départ, %s", async (_quand, memeTache) => {
+    const video = fakeVideo();
+    const remuxer = fakeRemuxer(500);
+    const mse = await MseSource.attach(video, remuxer, PLAN, { onError: vi.fn(), onWarning: vi.fn() });
+    await until(() => video.buffered.length > 0 && video.buffered.end(0) > 26, "du média devant la tête");
+    const set = (state: object) => Object.assign(video, state);
+    set({ currentTime: 12 });
+    video.dispatchEvent(new Event("play"));
+    set({ currentTime: 12.1 });
+    video.dispatchEvent(new Event("timeupdate"));
+
+    set({ paused: true });
+    if (!memeTache) video.dispatchEvent(new Event("pause"));
+    const served = mse.seekFromHost(900);
+    if (memeTache) video.dispatchEvent(new Event("pause"));
+    await served;
+    video.dispatchEvent(new Event("seeking"));
+    video.dispatchEvent(new Event("timeupdate"));
+    await flush();
+
+    expect(video.currentTime).toBe(900);
+    expect(remuxer.seeks).toHaveLength(1);
+  });
+
   it("ne remplit pas la trace d'un saut de lignes « après envoi »", async () => {
     // Écrite à chaque segment, elle occupait les quarante étapes des lignes `seek` et `stall`.
     const video = fakeVideo();

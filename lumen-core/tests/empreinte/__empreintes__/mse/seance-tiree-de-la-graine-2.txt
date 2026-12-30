@@ -69,6 +69,7 @@ buffer son append 102 106
 trace après envoi : tampon jusqu'à 2574.0 s, tête à 2566.0 s
 step saut à 2632
 trace saut demandé vers 2632.0 s (le viseur) — tête à 2566.0 s
+onSubtitles 1
 buffer vidéo remove 0 3601.2
 buffer son remove 0 3601.2
 trace vidage fait (vidéo 0 ms, audio 0 ms) — reste vidéo vide · audio vide
@@ -106,6 +107,7 @@ trace attente affichée (lecture demandée)
 onStarting 1792522800818
 step saut à 1294
 trace saut demandé vers 1294.0 s (le viseur) — tête à 2632.0 s
+onSubtitles 1
 buffer vidéo remove 0 3601.2
 buffer son remove 0 3601.2
 trace vidage fait (vidéo 0 ms, audio 0 ms) — reste vidéo vide · audio vide
@@ -150,6 +152,7 @@ buffer son append 102 244
 trace saut parti ailleurs : visé 2632.0 s, tête à 1294.0 s — on y retourne — (MediaSource open, readyState 4, réseau undefined)
 onStall ["audioBuffered","diag","evictions","filling","frozenNudges","lead","netTrouble","networkState","onLine","position","readyState","recoveries","recoveryStreak","relaunch","runaway","seekTarget","seeking","sinceAppendMs","source","stalledMs","steps","streaming","videoBuffered"]
 trace saut demandé vers 2632.0 s (reprise 1) — tête à 1294.0 s
+onSubtitles 1
 buffer vidéo remove 0 3601.2
 buffer son remove 0 3601.2
 trace vidage fait (vidéo 0 ms, audio 0 ms) — reste vidéo vide · audio vide
@@ -410,6 +413,7 @@ step saut à 1211
 trace saut demandé vers 1211.0 s (le viseur) — tête à 3382.0 s
 trace saut de l'élément vers 3382.0 s — vidéo 3382.00–3410.00 · audio 3382.00–3410.00
 trace saut demandé vers 3382.0 s (le viseur) — tête à 3382.0 s
+onSubtitles 1
 buffer vidéo remove 0 3601.2
 buffer son remove 0 3601.2
 trace vidage fait (vidéo 0 ms, audio 0 ms) — reste vidéo vide · audio vide
@@ -527,6 +531,7 @@ step saut à 2047
 trace saut demandé vers 2047.0 s (le viseur) — tête à 3383.1 s
 trace saut de l'élément vers 3383.1 s — vidéo 3382.00–3390.00 · audio 3382.00–3390.00
 trace saut demandé vers 3383.1 s (le viseur) — tête à 3383.1 s
+onSubtitles 1
 buffer vidéo remove 0 3601.2
 buffer son remove 0 3601.2
 trace vidage fait (vidéo 0 ms, audio 0 ms) — reste vidéo vide · audio vide

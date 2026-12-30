@@ -18,7 +18,9 @@ const MEDIA = resolve(process.env.MEDIA_ROOT ?? "/media");
 const APP = resolve(process.env.APP_ROOT ?? ".");
 const TOKEN = process.env.TOKEN ?? "";
 
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".map": "application/json", ".srt": "text/plain; charset=utf-8", ".vtt": "text/vtt" };
+// `.wasm` en `application/wasm` : sans lui, `WebAssembly.instantiateStreaming` refuse le module (le moteur ASS se
+// rabat alors sur une lecture entière, plus lente). `.ass` : un fichier de sous-titres à part.
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".map": "application/json", ".srt": "text/plain; charset=utf-8", ".vtt": "text/vtt", ".wasm": "application/wasm", ".woff2": "font/woff2", ".ass": "text/plain; charset=utf-8" };
 
 /** Le fichier demandé sous `root`, ou null s'il en sort (`..`) ou n'existe pas. */
 function under(root, relative) {
@@ -33,6 +35,8 @@ createServer((req, res) => {
   const path = decodeURIComponent(url.pathname);
   let file = null;
   if (path === "/") file = under(APP, "test-page/index.html");
+  // Les autres pages de ce dossier (`/ass.html` : les sous-titres ASS avec leur style).
+  else if (/^\/[\w-]+\.html$/.test(path)) file = under(join(APP, "test-page"), path.slice(1));
   else if (path.startsWith("/dist/")) file = under(join(APP, "dist"), path.slice(6));
   else if (path.startsWith("/media/")) {
     if (TOKEN && req.headers.authorization !== `MediaBrowser Token="${TOKEN}"`) {

@@ -304,8 +304,8 @@ describe("le conteneur du navigateur", () => {
     vi.doUnmock("@lumen/engine/byteSource");
   });
 
-  it("refuse un MP4 fragmenté par une erreur — que l'appelant confie au lecteur serveur", async () => {
-    const bytes = new Uint8Array(readFileSync("tests/fixtures/mp4/d-fragmented.mp4"));
+  it("refuse un MP4 chiffré par une erreur — que l'appelant confie au lecteur serveur", async () => {
+    const bytes = new Uint8Array(readFileSync("tests/fixtures/fmp4/encrypted.mp4"));
     const close = vi.fn();
     vi.resetModules();
     vi.doMock("@lumen/engine/byteSource", async (importOriginal) => ({
@@ -313,7 +313,7 @@ describe("le conteneur du navigateur", () => {
       HttpByteSource: { open: async () => Object.assign(new MemoryByteSource(bytes), { close }) },
     }));
     const { probePlaybackPath } = await import("@lumen/engine/remuxPlayback");
-    await expect(probePlaybackPath({ streamUrl: "/film.mp4", startSeconds: 0, onError: vi.fn() })).rejects.toThrow(/fragmenté/);
+    await expect(probePlaybackPath({ streamUrl: "/film.mp4", startSeconds: 0, onError: vi.fn() })).rejects.toThrow(/chiffré/);
     // La connexion n'a plus d'usage : fermée, pas abandonnée.
     expect(close).toHaveBeenCalled();
     vi.doUnmock("@lumen/engine/byteSource");

@@ -24,6 +24,8 @@ export interface GuardHost {
   readonly delaySeconds: number;
   /** What the element can actually play: the intersection of its buffers. */
   readonly playable: TimeRanges;
+  /** Un saut est demandé et pas encore servi : la tête est toujours à la place quittée. */
+  readonly seekRequested?: boolean;
   seek(seconds: number, because: string): Promise<void>;
   /** Tells the source a position was moved to deliberately, so it does not read it as a jump. */
   noteSeekTarget(seconds: number): void;
@@ -414,7 +416,8 @@ export class PlaybackGuard {
      * image figée sur un endroit non chargé (relevé le 23/09/2026). Le saut décide de la position ;
      * la file de son déjà envoyée, il la vide lui-même.
      */
-    const seeking = this.video.seeking;
+    // Demandé par l'hôte, il n'a pas encore touché l'élément : `pause()` puis `seek()` dans la même tâche.
+    const seeking = this.video.seeking || this.host.seekRequested === true;
     this.pauseAnchor = abortedStart || seeking ? null : this.video.currentTime;
     this.resumeTrace = {
       paused: this.video.currentTime,

@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/LK59/lumen/main/plugin/logo.png",
     "versions": [
       {
+        "version": "0.1.30.0",
+        "changelog": "Fragmented MP4 and MOV files now play through Lumen instead of being handed back, and a seek made just after pausing is no longer undone.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/LK59/lumen/main/releases/lumen_0.1.30.0.zip",
+        "checksum": "8ef513c00ef67d9555218ecdc7b8d872",
+        "timestamp": "2026-12-30T15:11:56Z"
+      },
+      {
         "version": "0.1.29.0",
         "changelog": "When the browser accepts a film's picture but keeps none of it (Firefox for Mac with many HEVC files), Jellyfin's own player now takes over within seconds with a converted picture, instead of loading forever.",
         "targetAbi": "10.10.0.0",

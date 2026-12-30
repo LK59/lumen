@@ -99,6 +99,12 @@ export const ID = {
   ContentCompAlgo: 0x4254,
   ContentCompSettings: 0x4255,
 
+  /**
+   * Les fichiers joints au segment — en pratique les polices d'une piste ASS. Seule la position de l'élément
+   * est relevée à l'ouverture (`MatroskaFile.attachmentsAt`) ; son contenu ne se lit qu'à la demande (attachedFonts.ts, qui porte les identifiants de ses enfants).
+   */
+  Attachments: 0x1941a469,
+
   Cues: 0x1c53bb6b,
   CuePoint: 0xbb,
   CueTime: 0xb3,
@@ -106,6 +112,7 @@ export const ID = {
   CueTrack: 0xf7,
   CueClusterPosition: 0xf1,
   CueRelativePosition: 0xf0,
+  CueDuration: 0xb2,
 
   Cluster: 0x1f43b675,
   Timestamp: 0xe7,

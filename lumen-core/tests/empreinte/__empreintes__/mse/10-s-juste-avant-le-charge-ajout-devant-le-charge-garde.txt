@@ -77,6 +77,7 @@ buffer son append 101 105
 step « −10 s » : l'élément part vers 995
 trace saut de l'élément vers 995.0 s — vidéo 1000.20–1034.20 · audio 1000.20–1034.20
 trace saut demandé vers 995.0 s (le viseur) — tête à 995.0 s
+onSubtitles 1
 buffer vidéo remove 1025 3601.2
 buffer son remove 1025 3601.2
 trace ajout devant : la cible est à 5.20 s du chargé, gardé — reste vidéo 1000.20–1025.00 · audio 1000.20–1025.00 ; lecture de l'image clé d'avant la cible jusqu'à ce début

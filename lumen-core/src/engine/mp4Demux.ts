@@ -21,6 +21,7 @@
 import { withCode, type ErrorCode } from "./errorCode";
 import type { ByteSource } from "./byteSource";
 import type { CuePoint, MatroskaFile, MatroskaTrack, MediaSample, TrackColour } from "./matroska";
+import type { MediaSampleReader } from "./mediaFile";
 import { trace } from "./trace";
 import { mp4Pcm, pcmChunkTable, type Mp4Pcm } from "./pcmAudio";
 import { rememberedHeaders } from "./rememberedHeaders";
@@ -62,6 +63,8 @@ export interface Mp4Index {
    * de l'image clé qu'elles désignent.
    */
   starts: Map<number, number>;
+  /** Un MP4 fragmenté : son lecteur, qui suit les `moof` (fmp4File.ts). Absent, les tables disent tout. */
+  fragments?: (source: ByteSource, startOffset: number) => MediaSampleReader;
 }
 
 /** Ce qui fait échouer un MP4 que ce lecteur ne sait pas lire — et part au lecteur serveur. */
@@ -607,6 +610,10 @@ interface RawTrack {
   chapters: boolean;
   sampleCount: number;
   durationSeconds: number;
+  timescale: number;
+  shiftTicks: number;
+  /** Une trame PCM, en octets — pour la piste d'un fichier fragmenté, dont la table est dans les `moof`. */
+  pcmFrameBytes?: number;
 }
 
 function sampleTable(
@@ -738,7 +745,7 @@ function sampleTable(
   return { number, offsets, sizes, dtsUs, ctsUs, sync, lastDurationUs: Math.round(lastDelta * usPerTick), timedText };
 }
 
-function readTrak(bytes: Uint8Array, trak: Box, movieTimescale: number, budget: SampleBudget): RawTrack | null {
+function readTrak(bytes: Uint8Array, trak: Box, movieTimescale: number, budget: SampleBudget, fragmented: boolean): RawTrack | null {
   const dv = view(bytes);
   const tkhd = child(bytes, trak, "tkhd");
   const mdia = child(bytes, trak, "mdia");
@@ -761,7 +768,12 @@ function readTrak(bytes: Uint8Array, trak: Box, movieTimescale: number, budget: 
   const handlerName = cString(bytes, hdlr.body + 24, hdlr.end);
 
   const stsd = child(bytes, stbl, "stsd");
-  const entry = stsd ? children(bytes, stsd.body + 8, stsd.end)[0] : undefined;
+  const entries = stsd ? children(bytes, stsd.body + 8, stsd.end) : [];
+  // Le chiffrement se lit ici et nulle part ailleurs : la norme (ISO 23001-7) impose ces noms-là aux
+  // pistes chiffrées. Un `pssh` ou un `senc` ne prouve rien, un fichier déchiffré peut les garder.
+  const encrypted = entries.find((box) => box.type === "encv" || box.type === "enca");
+  if (encrypted) throw new Mp4Refusal(`MP4 chiffré (${encrypted.type}) : non pris en charge par ce lecteur.`, "container-unsupported");
+  const entry = entries[0];
   if (!entry) return null;
   const described = describeEntry(bytes, handler, entry);
 
@@ -820,7 +832,7 @@ function readTrak(bytes: Uint8Array, trak: Box, movieTimescale: number, budget: 
   const indexed = track.type !== "other" && !described.chapters;
   const pcm = described.pcm;
   const pieces = pcm ? pcmChunkTable(bytes, children(bytes, stbl.body, stbl.end), pcm, timescale, shiftTicks, (n) => reserveSamples(budget, n)) : null;
-  if (pcm && pieces) {
+  if (pcm && (pieces || fragmented)) {
     track.codecId = pcm.codecId;
     track.audio = pcm.audio;
   }
@@ -842,6 +854,9 @@ function readTrak(bytes: Uint8Array, trak: Box, movieTimescale: number, budget: 
     chapters: !!described.chapters,
     sampleCount,
     durationSeconds: mediaDuration / timescale,
+    timescale,
+    shiftTicks,
+    pcmFrameBytes: pcm && ((pcm.audio.channels * pcm.audio.bitDepth) / 8),
   };
 }
 
@@ -905,7 +920,8 @@ export function forgetMp4Header(key: string): void {
  */
 export async function parseMp4(source: ByteSource, key?: string): Promise<MatroskaFile> {
   const remembered = key === undefined ? undefined : parsed.get(key);
-  if (remembered && remembered.segmentEnd <= source.size) return remembered;
+  // Un fichier fragmenté s'allonge pendant qu'on l'enregistre : gardé, son index s'arrêterait à l'ancienne fin.
+  if (remembered && (remembered.mp4?.fragments ? remembered.segmentEnd === source.size : remembered.segmentEnd <= source.size)) return remembered;
   const file = await readMp4(source);
   if (key !== undefined) parsed.remember(key, file);
   return file;
@@ -914,9 +930,6 @@ export async function parseMp4(source: ByteSource, key?: string): Promise<Matros
 async function readMp4(source: ByteSource): Promise<MatroskaFile> {
   const top = await topLevel(source);
   const moovBox = top.find((b) => b.type === "moov");
-  if (top.some((b) => b.type === "moof")) {
-    throw new Mp4Refusal("MP4 fragmenté : non pris en charge par ce lecteur.", "container-unsupported");
-  }
   if (!moovBox) throw new Mp4Refusal("MP4 sans description (boîte moov introuvable).");
 
   // Le `moov` entier, en une lecture : il est petit devant le film (quelques mégaoctets pour
@@ -930,7 +943,10 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
   const moov: Box = { type: "moov", start: 0, body: moovBox.body - moovBox.start, end: bytes.length };
   const dv = view(bytes);
 
-  if (child(bytes, moov, "mvex")) throw new Mp4Refusal("MP4 fragmenté : non pris en charge par ce lecteur.", "container-unsupported");
+  // Un `mvex` seul annonce des fragments, il n'en montre pas : sans aucun `moof`, tout est dans les tables.
+  const mvex = child(bytes, moov, "mvex");
+  const firstMoof = top.find((box) => box.type === "moof");
+  const fragmented = firstMoof !== undefined;
 
   const mvhd = child(bytes, moov, "mvhd");
   let movieTimescale = 1000;
@@ -941,8 +957,11 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
     movieDuration = v === 1 ? u64(dv, mvhd.body + 24) : dv.getUint32(mvhd.body + 16);
   }
 
+  if (fragmented && (!Number.isSafeInteger(movieDuration) || movieDuration === 0xffffffff)) movieDuration = 0;
+
   const traks = children(bytes, moov.body, moov.end).filter((b) => b.type === "trak");
   // Les pistes de chapitres, nommées par la référence `tref/chap` d'une autre.
+  if (fragmented && traks.length > 64) throw new Mp4Refusal("MP4 fragmenté : plus de 64 pistes.");
   const chapterTracks = new Set<number>();
   for (const trak of traks) {
     const chap = path(bytes, trak, "tref", "chap");
@@ -950,7 +969,7 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
   }
 
   const budget: SampleBudget = { remaining: MAX_SAMPLES };
-  const raw = traks.map((trak) => readTrak(bytes, trak, movieTimescale, budget)).filter((t): t is RawTrack => t !== null);
+  const raw = traks.map((trak) => readTrak(bytes, trak, movieTimescale, budget, fragmented)).filter((t): t is RawTrack => t !== null);
   for (const r of raw) {
     if (chapterTracks.has(r.track.number) && r.track.type !== "video" && r.track.type !== "audio") {
       r.track.type = "other";
@@ -960,16 +979,14 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
 
   // Une piste vidéo d'une seule image est une pochette, pas un film.
   for (const r of raw) {
-    if (r.track.type === "video" && r.sampleCount <= 1) {
+    if (r.track.type === "video" && !fragmented && r.sampleCount <= 1) {
       r.track.type = "other";
       r.index = null;
     }
   }
-  const withSamples = raw.filter((r) => r.index !== null);
+  const withSamples = raw.filter((r) => fragmented ? r.track.type !== "other" : r.index !== null);
   if (withSamples.length === 0) {
-    // Des pistes et aucun échantillon : c'est la forme d'un MP4 fragmenté dont on n'aurait pas vu
-    // les `moof` — ou d'un fichier vide. Dans les deux cas, rien à lire ici.
-    throw new Mp4Refusal("MP4 fragmenté : non pris en charge par ce lecteur.", "container-unsupported");
+    throw new Mp4Refusal(mvex || fragmented ? "MP4 fragmenté : aucun fragment lisible dans le fichier." : "MP4 : aucun échantillon lisible.");
   }
 
   /**
@@ -981,7 +998,11 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
    * une image fixe d'une seconde.
    */
   const videos = withSamples.filter((r) => r.track.type === "video");
-  const main = videos.reduce<RawTrack | null>((best, r) => (!best || r.sampleCount > best.sampleCount ? r : best), null);
+  const main = videos.reduce<RawTrack | null>((best, r) => {
+    if (!best || r.sampleCount > best.sampleCount) return r;
+    if (fragmented && r.sampleCount === best.sampleCount && r.enabled && !best.enabled) return r;
+    return best;
+  }, null);
   for (const r of videos) {
     if (r !== main) {
       r.track.type = "other";
@@ -1028,7 +1049,7 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
   starts.set(firstOffset, -Infinity);
 
   const durationSeconds =
-    movieDuration > 0 ? movieDuration / movieTimescale : Math.max(0, ...raw.map((r) => r.durationSeconds)) || null;
+    movieDuration > 0 ? movieDuration / movieTimescale : fragmented ? null : Math.max(0, ...raw.map((r) => r.durationSeconds)) || null;
 
   const mdat = top.findIndex((b) => b.type === "mdat");
   const moovFirst = mdat < 0 || top.indexOf(moovBox) < mdat;
@@ -1037,7 +1058,7 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
       `${cues.length} points d'accès, moov ${moovFirst ? "en tête" : "en fin"}`
   );
 
-  return {
+  const file: MatroskaFile = {
     timestampScaleNs: 1000,
     durationSeconds,
     tracks: raw.map((r) => r.track),
@@ -1047,6 +1068,21 @@ async function readMp4(source: ByteSource): Promise<MatroskaFile> {
     firstClusterOffset: firstOffset,
     mp4: { tracks: indexes, starts },
   };
+  if (firstMoof) {
+    const { attachFragmentedMp4 } = await import("./fmp4File");
+    await attachFragmentedMp4(source, file, {
+      tracks: raw.map(({ track, timescale, shiftTicks, pcmFrameBytes, index }) => {
+        // Où finissent les échantillons du `moov` : l'horloge d'un premier fragment qui ne dit pas la sienne.
+        const last = index ? index.dtsUs[index.dtsUs.length - 1] + index.lastDurationUs : null;
+        return { track, timescale, shiftTicks, pcmFrameBytes, prefixEnd: last === null ? 0 : Math.round((last * timescale) / 1e6) + shiftTicks };
+      }),
+      firstMoof: firstMoof.start,
+      sidx: top.filter((box) => box.type === "sidx").map((box) => box.start),
+      mvex: mvex && bytes.subarray(mvex.body, mvex.end),
+      movieTimescale,
+    });
+  }
+  return file;
 }
 
 // ─── Lecture des échantillons ─────────────────────────────────────────────────────────────────

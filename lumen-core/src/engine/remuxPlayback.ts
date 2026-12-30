@@ -33,12 +33,18 @@ import type { SoundNow } from "./fluidSwitch";
 import { isImageSubtitleCodec, simultaneousText } from "./subtitleMarkup";
 import type { ImageSubtitles } from "./imageSubtitles";
 import { ThriftySource } from "./thriftySource";
+import { forEachChild, readElementAt } from "./ebml";
+import { isStyledCodec, MAX_STYLED_HEADER_BYTES, type StyledBlock, type StyledSubtitleFeed } from "./styledSubtitles";
+import type { StyledStore } from "./styledStore";
 
 /** L'attente maximale des octets gardés sur l'appareil, à l'ouverture — voir `RemuxPlaybackOptions.disk`. */
 const DISK_WAIT_MS = 150;
 
 /** Cues more than this far behind the playhead are dropped: a three-hour film is a lot of lines. */
 const CUE_HISTORY_SECONDS = 60;
+/** Blocs ASS gardés avant que le magasin soit demandé, et leur poids en caractères : les plafonds du magasin (styledStore.ts). */
+const MAX_EARLY_STYLED = 20_000;
+const MAX_EARLY_STYLED_CHARS = 8 << 20;
 
 /**
  * And this far ahead of it.
@@ -597,6 +603,15 @@ export class RemuxPlayback {
   /** Voir `FluidPort`. `null` quand cette lecture ne sait pas changer de source. */
   readonly fluid: FluidPort | null;
   private cues: TrackedCue[] = [];
+  /**
+   * Les blocs ASS/SSA entiers, pour `styledSubtitles`. Le magasin est un morceau chargé à la première demande
+   * (styledStore.ts) : un hôte qui ne dessine pas le style ne le télécharge jamais. D'ici là les blocs attendent dans
+   * `styledEarly`, bornés comme le magasin le fera (les plus anciens partent d'abord).
+   */
+  private styled: StyledStore | null = null;
+  private styledEarly: StyledBlock[] = [];
+  private styledEarlyChars = 0;
+  private styledLoading: Promise<StyledStore> | null = null;
   private currentSubtitle: number | null = null;
   private destroyed = false;
 
@@ -707,6 +722,7 @@ export class RemuxPlayback {
         onStarting: this.options.onStarting,
         onStall: this.options.onStall,
         onSubtitles: (cues) => this.collect(cues),
+        onStyledSubtitles: (blocks) => this.takeStyled(blocks),
         ...(this.fluid ? { boundOpening: true } : {}),
       },
       // Handed in rather than seeked to afterwards, so the first read happens where the viewer
@@ -1069,6 +1085,49 @@ export class RemuxPlayback {
     return this.mse?.presentationDelay ?? 0;
   }
 
+  /** La tête de lecture sur l'horloge du fichier, en ms : là où le magasin recentre ce qu'il garde. */
+  private get fileMs(): number {
+    return (this.video.currentTime - this.presentationDelay) * 1000;
+  }
+
+  private takeStyled(blocks: StyledBlock[]): void {
+    if (this.styled) return this.styled.add(blocks, this.fileMs);
+    this.styledEarly.push(...blocks);
+    for (const block of blocks) this.styledEarlyChars += block.data.length;
+    while (this.styledEarly.length > MAX_EARLY_STYLED || this.styledEarlyChars > MAX_EARLY_STYLED_CHARS) this.styledEarlyChars -= this.styledEarly.shift()!.data.length;
+  }
+
+  private styledStore(): Promise<StyledStore> {
+    this.styledLoading ??= import("./styledStore").then(({ StyledStore }) => {
+      const store = new StyledStore();
+      store.add(this.styledEarly, this.fileMs);
+      this.styledEarly = [];
+      this.styledEarlyChars = 0;
+      if (!this.destroyed) this.styled = store;
+      return store;
+    });
+    return this.styledLoading;
+  }
+
+  /**
+   * Une piste ASS/SSA telle que le fichier l'écrit — en-tête, blocs entiers, polices jointes — pour un moteur qui dessine
+   * son style (l'entrée `@lk59/lumen-core/ass`). `null` : piste absente, pas en ASS/SSA, ou en-tête vide ou démesuré ;
+   * l'hôte garde alors le texte de `subtitleAt`. Ne change ni la piste choisie ni ce que `subtitleAt` rend.
+   */
+  async styledSubtitles(track: number): Promise<StyledSubtitleFeed | null> {
+    const entry = this.remuxer.subtitleTracks().find((t) => t.number === track);
+    const header = entry?.codecPrivate;
+    if (this.destroyed || !entry || !isStyledCodec(entry.codecId) || !header || header.length === 0 || header.length > MAX_STYLED_HEADER_BYTES) return null;
+    const store = await this.styledStore();
+    if (this.destroyed) return null;
+    return store.feed(track, entry.codecId, new TextDecoder().decode(header), () => this.presentationDelay, async (limits, signal) => {
+      if (this.destroyed) throw new Error("lecture détruite");
+      // Un morceau à part lui aussi : qui ne dessine pas le style ne le télécharge pas.
+      const { DEFAULT_FONT_LIMITS, readAttachedFonts } = await import("./attachedFonts");
+      return readAttachedFonts(this.source, this.file, { forEachChild, readElementAt }, { ...DEFAULT_FONT_LIMITS, ...limits }, signal);
+    });
+  }
+
   /**
    * `track` absent : la piste choisie. Donnée : une autre piste du fichier — le second sous-titre
    * (DECISIONS.md §87), lu dans les mêmes lignes déjà en mémoire (toutes les pistes texte sont
@@ -1144,10 +1203,10 @@ export class RemuxPlayback {
         const target = this.heldAt;
         if (!this.mse || target === null) return;
         this.heldAt = null;
-        return this.mse.seek(target);
+        return this.mse.seekFromHost(target);
       });
     }
-    return this.mse?.seek(seconds) ?? Promise.resolve();
+    return this.mse?.seekFromHost(seconds) ?? Promise.resolve();
   }
 
   /** Le pire écart d'horloge du son ré-encodé, `null` quand le son est copié — voir `Remuxer.audioTiming`. */
@@ -1193,6 +1252,9 @@ export class RemuxPlayback {
     if (this.destroyed) return;
     this.destroyed = true;
     this.options.imageSubtitles?.detach(this);
+    this.styled?.clear();
+    this.styled = null;
+    this.styledEarly = [];
     this.video.removeEventListener("timeupdate", this.keepAroundHead);
     this.video.removeEventListener("seeked", this.keepAroundHead);
     this.mse?.destroy();

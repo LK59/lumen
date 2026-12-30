@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lumen-player et sous-titres ASS stylés</title>
+<style>
+  body { margin: 0; background: #111; color: #eee; font: 14px system-ui, sans-serif; }
+  lumen-player { display: block; width: 960px; height: 540px; margin: 12px; }
+</style>
+</head>
+<body>
+<!--
+  <lumen-player> avec la prise `styledSubtitles` branchée sur l'entrée `@lk59/lumen-core/ass`, ou sans (`?styled=0`).
+  ?url=… le film ; ?two=1 deux lecteurs ; ?window=1 sans plein écran d'élément (le lecteur passe en pleine fenêtre).
+-->
+<script type="module">
+const params = new URLSearchParams(location.search);
+if (params.get("window") === "1") Object.defineProperty(Document.prototype, "fullscreenEnabled", { get: () => false });
+await import("./dist/lumen-player.js");
+// Rien de l'entrée ASS n'est demandé sans la prise : l'import est ici, et seulement ici.
+const styled = params.get("styled") === "0" ? null : (await import("./dist/lumen-ass.js")).createStyledSubtitles;
+const url = params.get("url");
+const players = [];
+for (let i = 0; i < (params.get("two") === "1" ? 2 : 1); i++) {
+  const player = document.createElement("lumen-player");
+  player.id = `p${i}`;
+  player.setAttribute("lang", "fr");
+  player.setAttribute("muted", "");
+  player.styledSubtitles = styled;
+  player.src = url;
+  document.body.append(player);
+  players.push(player);
+}
+window.players = players;
+</script>
+</body>
+</html>

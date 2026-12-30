@@ -10,7 +10,8 @@ How the engine is built is told on [laterna.fr](https://laterna.fr/en/lumen/).
 
 **Building your own player?** The engine needs neither Jellyfin nor any other media server:
 [try it in your browser](https://laterna.fr/en/lumen/demo/) with a file of yours, then see
-[who does what](#use-the-engine-in-your-own-application) between the engine, your application and your server.
+[who does what](#use-the-engine-in-your-own-application) between the engine, your application and your server. The
+Lumen playback engine also comes with a ready-made player, `<lumen-player>`, for applications other than this plugin.
 
 Most libraries are MKV, and most browsers do not take Matroska in a `<video>` element. So when the Jellyfin web
 client plays such a file, the server runs ffmpeg to repackage it, even when the browser could decode the video as
@@ -95,7 +96,7 @@ On the viewer's device it stays light:
   is done by the browser's own encoder.
 - **The download is small.** The browser loads about 670 KB of script before the first playback (190 KB compressed). The audio
   decoders are separate files of 0.5 to 1 MB each. The TrueHD and AC-3/DTS ones are downloaded ahead, while the
-  page is idle (not in data-saver mode), the AAC one only when a file needs it. The whole plugin archive is 1.3 MB.
+  page is idle (not in data-saver mode), the AAC one only when a file needs it. The whole plugin archive is 1.4 MB.
 
 ## How it works
 
@@ -141,7 +142,7 @@ audio. The video is always decoded by the browser.
 
 | | Played through Lumen | Handed back to the regular player |
 |---|---|---|
-| Containers | Matroska (MKV), WebM, MP4, MOV | fragmented MP4, everything else (AVI, MPEG-TS, DVD and Blu-ray folders, ISO), live TV |
+| Containers | Matroska (MKV), WebM, MP4 and MOV (including fragmented files) | encrypted MP4 or MOV, AVI, MPEG-TS, DVD and Blu-ray folders, ISO, live TV |
 | Video, if the browser decodes it | H.264, HEVC 8-bit and 10-bit, AV1, VP9 (profile 0, and profile 2 in 10-bit) | VP8, MPEG-2, MPEG-4 ASP, VC-1 |
 | HDR | HDR10. Dolby Vision over HEVC: as Dolby Vision where the browser accepts it, otherwise on its HDR10 base layer | Dolby Vision without a base layer (profile 5), where the browser does not accept Dolby Vision |
 | Audio copied as it is | AAC, Opus, FLAC, AC-3 and E-AC-3, each where the browser accepts it. In Safari, Opus is decoded and re-encoded in mono and stereo | Opus beyond stereo, in Safari |
@@ -166,7 +167,7 @@ Details:
 - **Audio that starts well after the picture** is padded with silence, so playback starts on the first frame
   ([details](lumen-core/docs/ENGINE.md#sound-that-starts-after-the-picture)).
 - **PCM in a MOV or an MP4** plays in 5.1 or 7.1 only if the file states the order of its channels.
-- **A WebM recorded without an index**, as browsers record them, plays from the start, without seeking.
+- **A WebM or fragmented MP4/MOV without a usable index** plays from the start. Past the first second, seeking and changing the audio track need one. A fragmented file still being recorded plays up to the length it had on opening.
 - **Sound the browser refuses after accepting it.** If its encoder fails, Lumen tries the next one it offers. If it refuses a
   Dolby or FLAC track copied as it is, Lumen reopens the file and decodes that track.
 - **Changing the audio track** reopens the stream on the new track at the current position.
@@ -248,6 +249,7 @@ messages are in English; a reason for declining a file comes with a stable code,
 | [`lumen-core/docs/ENGINE.md`](lumen-core/docs/ENGINE.md) | The engine reference, with its diagrams: path selection, the remux pipeline, Media Source delivery and the buffer limits per browser, audio and channel order, seeks, loss and rebuild, known limitations, and a map of every file |
 | [`docs/jellyfin-web-bridge.md`](docs/jellyfin-web-bridge.md) | How the bridge fits into the Jellyfin web client |
 | [`lumen-core/README.md`](lumen-core/README.md) | Building the engine, its public API and the test page |
+| [`lumen-core/docs/PLAYER.md`](lumen-core/docs/PLAYER.md) | The ready-made player for other applications: `<lumen-player>` and `LumenPlayer` |
 | [`lumen-core/benches/README.md`](lumen-core/benches/README.md) | The byte-identity benches and the comparison against Jellyfin |
 | [`plugin/README.md`](plugin/README.md) | The plugin: its web bridge and its server side, and how they are built |
 
@@ -276,6 +278,11 @@ npm install @lk59/lumen-core
 
 Its [five-minute guide](lumen-core/npm-readme.md) goes from an empty page to a playing film. What changes from one version
 to the next is in the [notes for integrators](lumen-core/docs/INTEGRATORS.md).
+
+The package also has a **ready-made player**, `<lumen-player>`, for an application that would rather not draw the controls
+([player guide](lumen-core/docs/PLAYER.md)), and **ASS/SSA subtitles with their styling**, drawn by libass in an optional
+entry ([styled subtitles](lumen-core/docs/STYLED-SUBTITLES.md)). Both are for your own application: the Jellyfin plugin keeps
+the web client's player interface and its subtitles, as described above.
 
 ### Built with Lumen
 

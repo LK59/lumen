@@ -55,7 +55,11 @@ OUT="plugin/dist/Lumen_$VERSION"
 rm -rf plugin/dist && mkdir -p "$OUT/web"
 cp plugin/server/bin/out/Lumen.dll "$OUT/"
 # Les cartes de source ne sont pas livrées : elles triplent le poids pour un outil que le serveur n'a pas.
-find plugin/web/dist -maxdepth 1 -type f ! -name '*.map' -exec cp {} "$OUT/web/" \;
+# Le lecteur prêt à l'emploi et les sous-titres ASS stylés non plus (0,8 Mo d'archive) : ce sont des entrées à part du
+# moteur, que le pont n'ouvre pas — l'interface et les sous-titres restent ceux de jellyfin-web.
+find plugin/web/dist -maxdepth 1 -type f ! -name '*.map' ! -name 'lumen-player*' ! -name 'lumen-ass*' ! -name 'jassub*' \
+  -exec cp {} "$OUT/web/" \;
+if grep -lE 'lumen-(player|ass)|jassub' "$OUT"/web/*; then echo "Un fichier livré désigne une entrée retirée." >&2; exit 1; fi
 STAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 cat > "$OUT/meta.json" <<JSON
 {

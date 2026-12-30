@@ -7,9 +7,9 @@ tags of this repository. Only [`src/index.ts`](../src/index.ts) is the contract:
 **The rule.** Whatever is added for slow connections is an option, off by default, listed here under *New, off by default*.
 Fixes are not options: the ones a host can notice are under *Behaviour*.
 
-**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.29 is the engine
-of Lumen 0.1.29.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
-be edited: `^0.1.29` never brings you a breaking change. A type that becomes stricter counts as one.
+**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.30 is the engine
+of Lumen 0.1.30.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
+be edited: `^0.1.30` never brings you a breaking change. A type that becomes stricter counts as one.
 
 **When you update**, with npm, there is nothing else to do than install. From the sources, take the engine's whole `src/` at one version, with the four files served as they are
 (`truehdWorker.mjs`, `truehd-wasm.mjs`, `ac3dts-wasm.mjs`, `aac-wasm.mjs`): the bundle and those files go together. Their
@@ -17,6 +17,48 @@ names, and `build.mjs`, have not changed since before 0.1.18.0. Change `configur
 remembers about a browser is tied to it. If your own type check covers these sources, include `src/types/` and use
 TypeScript 6: version 5.9 reports two errors in `audioTranscode.ts`, the same ones since before 0.1.18.0.
 A host that remembers which files were refused should forget them at each update.
+
+## 0.1.30.0
+
+Additions only, nothing to edit.
+
+**Behaviour.**
+- **Fragmented MP4 and MOV files play.** They were declined with `container-unsupported`; they now go through the same
+  remux as the others, read by a module (31 KB) loaded only when such a file opens. A `sidx` or an `mfra` gives the seek
+  points; without a usable one the film plays from the start, and past the first second a seek reports `noIndexSeek` and an
+  audio change `noIndexAudio`, as for a WebM without an index. A file still being written is read at the length it had on
+  opening. Encrypted files are still declined. See [Fragmented MP4 and MOV input](ENGINE.md#fragmented-mp4-and-mov-input).
+- **A seek requested just after a pause is kept.** `playback.seek()` called during a pause taken within a second and a half
+  of a start was undone, and playback went back to where it was paused. A seek set on the element itself never had this
+  fault.
+- **A line already on screen at a seek target is shown.** After a seek not yet loaded, or opening mid-film, a subtitle
+  that began before the keyframe reading resumes from was missing until the next one (plain text and styled). It is now
+  read back alone through the file's index: two small range requests, only when such a line exists. Files whose index
+  does not name subtitle blocks behave as before.
+
+**New, off by default.**
+- **A ready-made player**, in a separate entry: `import "@lk59/lumen-core/player"` defines `<lumen-player>`, a complete
+  player (controls, audio and subtitle menus, clearer dialogue, speed, keyboard and touch, full screen and full window on
+  iPhone, resume, four languages), and exports `LumenPlayer`, the same without any interface. It uses only the public API;
+  `lumen-core.js` is unchanged for a page that does not load it, and `lumen-player.js` adds 97 KB (30 KB compressed). See
+  [`PLAYER.md`](PLAYER.md).
+- **ASS/SSA subtitles with their styling**, in a separate entry: `import("@lk59/lumen-core/ass")`. Fonts attached to the file,
+  colours, positions, karaoke, signs, drawn by libass (WebAssembly) in a worker, timed on the picture. Nothing of it is
+  downloaded unless the host imports it, and the 1.4 MB module only when a styled track is selected. Every refusal is a
+  rejected promise with a code (`styled-not-ass`, `styled-load-failed`…): keep the plain text then. Four more files to serve
+  from `dist/` (`lumen-ass-worker.js`, `jassub-worker.js`, `jassub-worker.wasm` as `application/wasm`, `lumen-ass-font.woff2`).
+  See [`STYLED-SUBTITLES.md`](STYLED-SUBTITLES.md).
+- **`RemuxPlayback.styledSubtitles(track)`**, which that entry reads: the track's header, its blocks with their original
+  fields, its attached fonts on demand. Types `StyledSubtitleFeed`, `StyledBlock`, `StyledEvent`, `AttachedFont`,
+  `AttachedFontLimits` are exported. `lumen-core.js` grows by 4.1 KB; the rest is loaded at the first call.
+- **`<lumen-player>` draws them** when given the entry's factory: `player.styledSubtitles = createStyledSubtitles`.
+  The layer sits under the controls and menus and never takes the pointer; without the property nothing of the entry
+  is fetched and ASS tracks show as plain text. See [`STYLED-SUBTITLES.md`](STYLED-SUBTITLES.md#with-lumen-player).
+
+**Package.**
+- **`@lk59/lumen-core/player`** and **`@lk59/lumen-core/ass`** are entries of the npm package, with their types. The player's
+  is marked as having side effects, so a bundler keeps a bare `import "@lk59/lumen-core/player"`.
+  `document.createElement("lumen-player")` is typed as `LumenPlayerElement`.
 
 ## 0.1.29.0
 

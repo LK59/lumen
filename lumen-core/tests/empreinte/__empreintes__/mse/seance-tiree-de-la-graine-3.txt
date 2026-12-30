@@ -69,6 +69,7 @@ buffer son append 102 245
 trace après envoi : tampon jusqu'à 803.0 s, tête à 795.0 s
 step saut à 1620
 trace saut demandé vers 1620.0 s (le viseur) — tête à 795.0 s
+onSubtitles 1
 buffer vidéo remove 0 3601.2
 buffer son remove 0 3601.2
 trace vidage fait (vidéo 0 ms, audio 0 ms) — reste vidéo vide · audio vide
@@ -116,6 +117,7 @@ buffer son append 101 152
 trace saut parti ailleurs : visé 795.0 s, tête à 1620.0 s — on y retourne — (MediaSource open, readyState 4, réseau undefined)
 onStall ["audioBuffered","diag","evictions","filling","frozenNudges","lead","netTrouble","networkState","onLine","position","readyState","recoveries","recoveryStreak","relaunch","runaway","seekTarget","seeking","sinceAppendMs","source","stalledMs","steps","streaming","videoBuffered"]
 trace saut demandé vers 795.0 s (reprise 2) — tête à 1620.0 s
+onSubtitles 1
 buffer vidéo remove 0 3601.2
 buffer son remove 0 3601.2
 trace vidage fait (vidéo 0 ms, audio 0 ms) — reste vidéo vide · audio vide

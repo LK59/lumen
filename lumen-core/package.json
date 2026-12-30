@@ -16,6 +16,7 @@
   "devDependencies": {
     "@types/node": "26.6.12",
     "esbuild": "0.28.2",
+    "jassub": "2.5.41",
     "jsdom": "31.3.0",
     "playwright-core": "1.66.1",
     "typescript": "npm:@typescript/typescript6@6.0.2",

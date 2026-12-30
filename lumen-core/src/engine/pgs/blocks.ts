@@ -9,12 +9,14 @@
 
 import type { ByteSource } from "../byteSource";
 import { readingAs } from "../byteSource";
-import { forEachChild, readElementHeader, readUint, UNREADABLE } from "../ebml";
-import { parseBlock, strippedHeadersOf, type CuePoint, type MatroskaFile, type MediaSample } from "../matroska";
-import { ID } from "../matroskaIds";
+import type { CuePoint, MatroskaFile, MediaSample } from "../matroska";
 import { isVobSubCodec } from "../subtitleMarkup";
 import { composeFrame, inflateBlock, MAX_BLOCK_BYTES, parseDisplaySet, type DisplaySet, type SubtitleFrame } from "./decode";
 import { parseVobSub, parseVobSubHeader, type VobSubHeader } from "./vobsub";
+import { readIndexedBlock as readBlockAt } from "../indexedBlock";
+
+/** Un seul bloc d'image, là où l'index le dit (voir `indexedBlock.ts`), dans la borne d'un bloc d'image. */
+export const readIndexedBlock = (source: ByteSource, file: MatroskaFile, cue: CuePoint): Promise<MediaSample | null> => readBlockAt(source, file, cue, MAX_BLOCK_BYTES);
 
 /** Une piste complète pèse 5 à 15 Mo compressée : la plupart des films y tiennent, et le reste se relit. */
 const MAX_HELD_BYTES = 8 << 20;
@@ -188,34 +190,4 @@ export class PgsBlocks {
       });
     return true;
   }
-}
-
-/** Un seul bloc, là où l'index le dit — sans lire la grappe, qui pèse des mégaoctets d'image. */
-export async function readIndexedBlock(source: ByteSource, file: MatroskaFile, cue: CuePoint): Promise<MediaSample | null> {
-  if (cue.blockOffset === undefined) return null;
-  const cluster = await readElementHeader(source, cue.clusterOffset);
-  if (!cluster || cluster === UNREADABLE || cluster.id !== ID.Cluster) return null;
-  const element = await readElementHeader(source, cluster.offset + cue.blockOffset);
-  if (!element || element === UNREADABLE || element.size === null || element.size > MAX_BLOCK_BYTES) return null;
-  let data: Uint8Array | null = null;
-  let ticks: number | null = null;
-  if (element.id === ID.SimpleBlock) data = await source.read(element.offset, element.size);
-  else if (element.id === ID.BlockGroup) {
-    await forEachChild(source, element.offset, element.offset + element.size, async (child) => {
-      if (child.size === null) return "stop";
-      if (child.id === ID.Block) data = await source.read(child.offset, child.size);
-      if (child.id === ID.BlockDuration) ticks = readUint(await source.read(child.offset, Math.min(8, child.size)));
-      return "continue";
-    });
-  }
-  if (!data) return null;
-  const sample = parseBlock(data, 0, file.timestampScaleNs, element.id === ID.SimpleBlock, true, strippedHeadersOf(file))[0];
-  if (!sample || sample.trackNumber !== cue.track) return null;
-  return {
-    ...sample,
-    data: sample.data.slice(),
-    // L'heure de l'index est celle du bloc : la grappe n'a pas à être lue pour la connaître.
-    timestampUs: cue.timeUs,
-    durationUs: ticks === null ? null : Math.round((ticks * file.timestampScaleNs) / 1000),
-  };
 }

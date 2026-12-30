@@ -11,7 +11,7 @@
  * Pourquoi le moteur refuse un fichier, ou s'arrête. Publié : un code peut s'ajouter, jamais changer de nom ni de sens.
  */
 export type ErrorCode =
-  /** Ni Matroska ni MP4, ou un MP4 d'une forme que ce lecteur ne lit pas (fragmenté). Un autre lecteur. */
+  /** Ni Matroska ni MP4, ou un MP4 d'une forme que ce lecteur ne lit pas (chiffré). Un autre lecteur. */
   | "container-unsupported"
   /** Le conteneur est abîmé, ou annonce des tailles impossibles. Un autre lecteur. */
   | "container-invalid"

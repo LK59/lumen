@@ -169,6 +169,7 @@ buffer son append 102 202
 état {"lost":false,"seekPending":false,"position":1210,"lead":20,"delay":0.2,"buffers":[[[1210,1230]],[[1210,1230]]]}
 step saut remplacé
 trace saut demandé vers 900.0 s (le viseur) — tête à 1210.0 s
+onSubtitles 1
 buffer vidéo remove 0 3601.2
 buffer son remove 0 3601.2
 trace vidage fait (vidéo 0 ms, audio 0 ms) — reste vidéo vide · audio vide
@@ -176,6 +177,7 @@ remuxer seekTo 899.8
 élément currentTime= 900
 step saut à 1300
 trace saut demandé vers 1300.0 s (le viseur) — tête à 900.0 s
+onSubtitles 1
 trace vidage fait (vidéo 0 ms, audio 0 ms) — reste vidéo vide · audio vide
 remuxer seekTo 1299.8
 élément currentTime= 1300

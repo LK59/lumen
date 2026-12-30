@@ -21,7 +21,8 @@ It is the engine of [Laterna for Jellyfin](https://github.com/LK59/laterna) and 
 | **A file it declines, or a failure** | Says why with a stable code, where, and on which tracks | Reopens, or opens its other player: `fallback` | Whatever that player needs |
 
 Tuning the buffers for each browser, iPhone included, waiting out network cuts and reading damaged files are the engine's work too.
-Your side of it is [ready to copy](https://github.com/LK59/lumen/blob/main/lumen-core/examples/player.ts).
+Your side of it is [ready to copy](https://github.com/LK59/lumen/blob/main/lumen-core/examples/player.ts), or ready to use: the
+package also has a complete player, below.
 
 It is used every day: from September to December 2026 it played nearly 1,300 films and episodes in Laterna, more than 890 hours,
 on about 50 devices in Safari, Chrome, Firefox and Edge.
@@ -88,6 +89,27 @@ effect and code to copy.
 **With a coding assistant**, give it that page first: it opens with the rules to follow and the mistakes to avoid. In a project where the
 package is installed, it is also in `node_modules/@lk59/lumen-core/docs/OPTIONS.md` (from version 0.1.26).
 
+## A ready-made player
+
+Rather than drawing the controls yourself, take `<lumen-player>`: controls, audio and subtitle menus, clearer dialogue, speed,
+keyboard and touch, full screen (full window on iPhone), resume, in English, French, Spanish or German. It is a separate file;
+a page that does not import it loads nothing of it.
+
+```js
+import "@lk59/lumen-core/player";
+
+const player = document.createElement("lumen-player");
+player.src = "/files/film.mkv";
+document.body.append(player);
+```
+
+`LumenPlayer`, from the same entry, is the same player without any interface. Attributes, properties, events and limits:
+[the player guide](https://github.com/LK59/lumen/blob/main/lumen-core/docs/PLAYER.md).
+
+**ASS/SSA subtitles with their styling** (attached fonts, positions, karaoke, signs) come from another optional entry,
+`@lk59/lumen-core/ass`, drawn by libass in a worker: `player.styledSubtitles = createStyledSubtitles`. Without it, those tracks
+show as plain text. See [styled subtitles](https://github.com/LK59/lumen/blob/main/lumen-core/docs/STYLED-SUBTITLES.md).
+
 ## Bundlers
 
 Nothing to configure in Vite or webpack 5: both were tried, in development for Vite and in production for both. The engine loads
@@ -102,15 +124,15 @@ The browser decodes the video, so the browser decides: each line below holds on 
 
 | | Played | Declined |
 |---|---|---|
-| Containers | MKV, WebM, MP4, MOV | AVI, MPEG-TS, fragmented MP4 |
+| Containers | MKV, WebM, MP4 and MOV (including fragmented files) | encrypted MP4 or MOV, AVI, MPEG-TS |
 | Video, copied | H.264, HEVC 8 and 10-bit, AV1, VP9 (profile 0, and profile 2 in 10-bit); HDR10 and Dolby Vision | VP8, MPEG-2, MPEG-4 ASP, VC-1 |
 | Sound, copied | AAC, Opus (in Safari: decoded, in mono and stereo), FLAC, AC-3, E-AC-3 | Opus beyond stereo, in Safari |
 | Sound, decoded then re-encoded | TrueHD, MLP, DTS, DTS-HD; AC-3, E-AC-3 and FLAC elsewhere; MP3; PCM in mono, stereo, 5.1 and 7.1; Vorbis in mono and stereo (3.0 and 5.1 too, except in Safari) | MP2, PCM in other layouts |
-| Text subtitles | SRT, ASS/SSA without their styling, mov_text, WebVTT in a WebM or an MKV | |
+| Text subtitles | SRT, ASS/SSA (as text, or with their styling through the `ass` entry), mov_text, WebVTT in a WebM or an MKV | |
 | Image subtitles, in MKV | PGS (Blu-ray), VobSub (DVD), with the `imageSubtitles` option | DVB |
 
 - PCM in a MOV or an MP4: 5.1 and 7.1 only if the file states the order of its channels.
-- A WebM recorded without an index, as `MediaRecorder` writes them, plays from the start, without seeking.
+- WebM and fragmented MP4/MOV without a usable index play from the start. Past the first second, seeking and changing the audio track need one. A fragmented file is read at the length it had on opening: reopen it for what was appended since.
 - A file is declined with a reason, before playback starts, for your other player to take over. The message is in French: keep it
   for your logs, and decide on its code.
 
@@ -144,11 +166,11 @@ new ones may be added, so keep a default case.
 
 ## Versions
 
-The package follows the plugin: `lumen-core` 0.1.29 is the engine of Lumen 0.1.29.0. The contract is what the package
+The package follows the plugin: `lumen-core` 0.1.30 is the engine of Lumen 0.1.30.0. The contract is what the package
 exports, nothing else.
 
-- The **third** number changes for fixes and additions: `^0.1.29` receives them.
-- The **second** number changes when code that worked has to be edited: `^0.1.29` does not receive it.
+- The **third** number changes for fixes and additions: `^0.1.30` receives them.
+- The **second** number changes when code that worked has to be edited: `^0.1.30` does not receive it.
 - Each version says what a host can notice in the
   [notes for integrators](https://github.com/LK59/lumen/blob/main/lumen-core/docs/INTEGRATORS.md).
 

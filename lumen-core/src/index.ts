@@ -57,6 +57,12 @@ export { diagBegin, diagEnd, diagLinkMeasure } from "./engine/playbackDiagnosis"
 // --- sous-titres dans un fichier à part ----------------------------------------------------------
 export { ExternalSubtitleTrack, type ExternalSubtitleSource } from "./engine/externalSubtitles";
 
+// --- sous-titres ASS avec leur style ---------------------------------------------------------------
+// `RemuxPlayback.styledSubtitles(piste)` rend ce qu'il faut pour les dessiner ; le moteur de rendu (libass) est l'entrée à
+// part `@lk59/lumen-core/ass`, que ce fichier n'importe pas. Des types seulement : rien ne s'ajoute au bundle.
+export type { StyledBlock, StyledEvent, StyledSubtitleFeed } from "./engine/styledSubtitles";
+export type { AttachedFont, AttachedFontLimits } from "./engine/attachedFonts";
+
 // --- sous-titres en images (PGS des Blu-ray, VobSub des DVD) ---------------------------------------
 // Donné à l'ouverture (`imageSubtitles`), l'objet dessine la piste choisie par-dessus la vidéo ; les pistes sont dans
 // `RemuxPlayback.imageSubtitleTracks`, jamais dans `subtitleTracks`.

@@ -32,11 +32,13 @@ function film(picture: Uint8Array) {
 }
 
 describe("l'index d'un sous-titre en images", () => {
-  it("dit où est le bloc, pour ces pistes-là seulement, et le bloc se relit seul", async () => {
+  it("dit où est le bloc, pour les pistes de sous-titres seulement, et le bloc se relit seul", async () => {
     const picture = line(700, 900, 500, 40);
     const source = new MemoryByteSource(film(picture));
     const file = await parseMatroska(source);
-    expect(file.cues.map((c) => [c.track, "blockOffset" in c])).toEqual([[1, false], [2, false], [3, true]]);
+    // La piste de texte aussi, depuis le 30/12/2026 : une réplique commencée avant la reprise se relit par l'index
+    // (subtitleLookback.ts). La vidéo, jamais.
+    expect(file.cues.map((c) => [c.track, "blockOffset" in c])).toEqual([[1, false], [2, true], [3, true]]);
     const found = file.cues.find((c) => c.track === 3)!;
     const block = await readIndexedBlock(source, file, found);
     expect(block).toMatchObject({ trackNumber: 3, timestampUs: 60_040_000, durationUs: 3_000_000 });

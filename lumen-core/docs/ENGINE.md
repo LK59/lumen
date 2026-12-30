@@ -519,13 +519,14 @@ the prefix:
 
 | Message | Meaning |
 |---|---|
-| `MP4 fragmenté : non pris en charge par ce lecteur.` | The MP4 is fragmented (`moof` boxes, an `mvex` box, or tracks with no sample). This engine reads MP4 through its sample index only. |
+| `MP4 chiffré (encv) : non pris en charge par ce lecteur.` | A track is encrypted: its sample entry is `encv` or `enca`, the names common encryption requires. A leftover `pssh` or `senc` in a decrypted file is not a refusal. |
+| `MP4 fragmenté : aucun fragment lisible dans le fichier.` | The header announces fragments and the file has neither a `moof` nor samples of its own. |
 | `Ce fichier n'est pas un conteneur Matroska.` | The file is neither ISO BMFF nor Matroska: an `.avi`, an MPEG transport stream. |
 | `Segment Matroska introuvable.`, `Aucune piste lisible dans ce fichier.` | A Matroska header with nothing to read. |
 | `Ce fichier ne contient aucune piste vidéo.` | No video track. |
 
 In practice the files that end up with the host's player are `.avi` files, whose container is not read and whose
-MPEG-4 ASP picture no browser decodes, fragmented MP4s, and the codecs in the first table. A network failure or an abandoned read
+MPEG-4 ASP picture no browser decodes, encrypted MP4s, and the codecs in the first table. A network failure or an abandoned read
 during any of these steps is not a refusal and is re-thrown as it is (see
 [A refusal is a named error](#a-refusal-is-a-named-error)).
 
@@ -893,17 +894,52 @@ nearly, when nothing needs doing.
   track's cursor is placed.
 - **mov_text samples** lose their two-byte length prefix and trailing style boxes; an empty sample
   (the gap between two lines) is empty text, ignored like an empty Matroska block.
-- **Fragmented MP4** (a top-level `moof`, an `mvex` box, or sample tables with no samples) is
-  refused with a named error (`Mp4Refusal`) before any path is tried; the host hands the file to
-  its fallback player (see [Path selection](#path-selection)).
 - **Its sizes are bounded too**, each with an `Mp4Refusal` before anything is allocated or fetched: a
   `moov` over 64 MiB (`MAX_MOOV_BYTES`), sample tables announcing more than 8 388 608 samples in all
   (`MAX_SAMPLES`; a few forged bytes could ask for four billion), a size table longer than its box, and
   a sample over 64 MiB (`MAX_SAMPLE_BYTES`).
 
-The unreadable-stretch detection of the Matroska reader has no MP4 counterpart: an MP4 is read
-through its sample index, with no header to parse along the way, so damaged bytes inside `mdat`
-cannot be detected at this level.
+MP4 metadata can detect a truncated sample range. Damage inside a complete `mdat` range is detected
+by the decoder.
+
+#### Fragmented MP4 and MOV input
+
+`mp4Demux.ts` reads the track descriptions and any initial sample tables. A top-level `moof` then loads
+`fmp4File.ts` on demand: a page that never opens a fragmented file never fetches it. Its reader hands the
+same samples to the remuxer and to the audio decoders as the ordinary one. An `mvex` box without any `moof`
+is an ordinary MP4, read through its tables.
+
+- **Samples.** Track defaults come from `trex` and `tfhd`, the rest from `trun`, whose data offsets and
+  composition offsets are signed (in version 0 too, as for `ctts`). Decode time comes from a 32-bit or 64-bit
+  `tfdt`; reading on can do without it. PCM, one sample per frame, is gathered in blocks of a tenth of a
+  second. A fragment of a track the header does not describe is stepped over.
+- **Index.** A `sidx` that covers the file to its end (nested ones are followed, and a chain up to four
+  links), or the `mfra` found from the last 16 bytes, gives the seek points. An index is a help and not the
+  file: damaged, or pointing at something other than a keyframe at the time it says, it is left aside and
+  the film plays from the start. This is checked on the last video entry of an `mfra`, not on every one.
+  Its times are aligned with the first sample actually read, since writers disagree on whether an edit list counts.
+  Fragments without `tfdt` get no seek points: a jump there would not know where it is.
+- **Without an index**, up to four `moof` boxes are looked at. A film that ends within them is seekable on
+  the keyframes found; any other plays from the start, and past the first second a seek reports `noIndexSeek` and
+  an audio change `noIndexAudio`.
+- **A seek point without a keyframe.** FFmpeg lists every fragment in `mfra`, keyframe or not. The reader steps
+  back from `moof` to `moof`, up to 64, before handing over to the remuxer.
+- **Interleaving.** Sound may have its own `moof` boxes. The reader reads on until it holds a fragment of every
+  audio and video track, and merges them by decode time. When a track comes round again before another has
+  appeared, it stops at four fragments. Media stored in longer runs than that comes out unevenly.
+- **Edits and random access.** The leading empty edits and first media edit are applied, as for an ordinary
+  MP4, and more than 100 ms of pictures before zero is refused. Keyframes come from the sample flags and from
+  fragment-local `rap ` and `sync` groups. A fragment that uses a second sample description is refused when it is read.
+- **Duration.** The longest of `mvhd`, `mehd`, the `sidx` and the last fragments an `mfra` points to. A
+  value the first fragments already exceed is dropped: written with the first fragment, `mvhd` can count
+  that one alone. The duration is then unknown, and grows as the film is read.
+- **A cut file** plays its complete samples and ends there. The length is the one seen on opening; reopen the
+  file to read what was appended since.
+- **Requests.** Headers already in memory, or on their way, are read from there. Others are fetched alone, 4 KiB
+  at a time, never the megabyte around them, and kept in up to 16 windows and 2 MiB shared by the file's readers.
+- **Bounds.** 64 tracks, 128 track fragments per `moof`, 1,000,000 samples announced and 100,000 kept per `moof`, 8 MiB
+  per `moof` or index, 400,000 index entries, 32 `sidx` boxes over four levels, 64 top-level boxes between two
+  fragments. Each sample stays under the 64 MiB limit.
 
 ### `decodeOrder`: reconstructing decode times
 
@@ -1733,6 +1769,22 @@ before the text: they are dropped, position included). An MP4 `tx3g` (mov_text) 
 same path. `Remuxer.subtitleTracks()` lists the enabled tracks of those codecs, and
 `RemuxPlayback.subtitleTracks` gives them to the host as `PlayerTrack`.
 
+**Lines begun before a seek are read back through the index.** Reading resumes at the cluster of the keyframe
+before the target, so a line that began earlier and is still on screen at the target never passed through the
+remuxer: nothing was shown until the next line, in plain text and styled alike, after a seek not yet loaded (forward
+or backward) and on opening mid-film. Measured on 2026-12-30 in Chromium, Firefox and WebKit with six-second lines
+starting 1.3 s before a keyframe. Laterna's engine, from which this one comes, has the same gap (its remuxer, run on
+the same file: a seek to 31 s yields the line of 38.7 s, not the one on screen since 28.7 s); only its image subtitles
+read back their block (`pgs/blocks.ts`). Both mkvmerge and ffmpeg index every subtitle block with its place and
+duration (`CueRelativePosition`, `CueDuration`), so `Remuxer.seekTo` asks the index for the blocks that cover the target
+and lie before the cluster it restarts from (`subtitleLookback.ts`), and reads them alone (`indexedBlock.ts`), without
+waiting: they leave with the next segment. Nothing is read when no line covers the target or when it already left in
+a segment (a resume after a pause in reading goes through `seekTo` too). Otherwise two exact range requests of 16 KiB
+(the cluster header, then the blocks: the lines of every language at one instant sit side by side), outside the 1 MiB
+chunk cache, at most 32 lines. The subtitles of a segment dropped by a seek during its construction are passed on all
+the same (`MseSource.passSubtitles`): the remuxer counts them as sent, and WebKit, whose opening seeks again at once,
+lost the line one time in two. No picture or sound path changes.
+
 **Every text track is collected in one pass, as the file is read.** Every sample of the file passes through
 the remuxer anyway, so picking the subtitle ones out costs no extra reading, and text weighs nothing next to
 the pictures. `Remuxer.buildSubtitles` turns the pending subtitle samples of a segment into `TrackedCue`
@@ -1791,6 +1843,12 @@ block (what follows the eighth comma), turns `\N` into a line break and `\h` int
 rest: formatting, positioning and embedded fonts are discarded. This does not show on ordinary dialogue and
 makes a placed sign a bottom line like the others. A deliberate trade: offering them plain beats denying
 subtitles to 218 files of the reference library because of their formatting.
+
+**Styled rendering is a separate entry.** A host that wants the author's styling imports `@lk59/lumen-core/ass`,
+which draws the track with libass in a worker, timed on the picture. The engine's part is additive: the remuxer also
+keeps each ASS block whole (`RemuxSegment.styled`, only when the segment has some), `RemuxPlayback.styledSubtitles(track)`
+hands them over with the track's header, and the attached fonts are read only when asked. The plain-text path above is
+unchanged. See [`STYLED-SUBTITLES.md`](STYLED-SUBTITLES.md).
 
 **Overlapping lines are shown together** (`simultaneousText`), in the order they appeared, two at most
 (`MAX_SIMULTANEOUS_CUES`: beyond that the lines cover the picture more than they help). Two people speaking
@@ -2426,15 +2484,15 @@ stream and plays it with its own player, transcoded by the server. See also
 | **Decoded sound is re-encoded, with loss** | A track the browser does not take is decoded and encoded again (AAC or Opus, whichever the browser's encoder produces). 5.1 stays 5.1; 7.1 is kept where the encoder produces eight channels and folded to 5.1 elsewhere (always on Apple systems) |
 | **Some audio has no path** | MP2 tracks, a Vorbis track the browser does not decode (or in 3.0 or 5.1 on WebKit), a PCM track whose channel layout is not certain, and an Opus track of more than two channels where it cannot be copied (WebKit, or a browser that refuses Opus in a MediaSource): the order in which Apple's decoder returns multichannel Opus was never measured, and these tracks are refused rather than betting on where the voices land |
 | **False keyframes cost one seek in eighty** | On the affected file only; a few seconds of frames nobody sees are re-read (see [The remux pipeline](#the-remux-pipeline)) |
-| **ASS/SSA without styling** | Dialogue only, see [Subtitles in the engine](#subtitles-in-the-engine) |
+| **ASS/SSA without styling, unless the host asks** | Dialogue only by default, see [Subtitles in the engine](#subtitles-in-the-engine); styled by the separate `ass` entry ([`STYLED-SUBTITLES.md`](STYLED-SUBTITLES.md)) |
 | **Image subtitles: PGS and VobSub in Matroska only** | DVB is neither listed nor drawn. They are drawn only for a host that asks, see [Image subtitles](#image-subtitles) |
-| **Fragmented MP4 refused as input** | `moof`/`mvex` files carry no sample tables; the header read refuses them by name. Only the first media edit of an edit list is followed |
-| **An MP4's index is read whole** | `moov` lists every sample, 2 to 14 MB on a feature film, fetched before the first frame: what a `<video>` given the URL reads too. Matroska's header and index are 0.2 MB |
+| **Fragmented MP4/MOV** | Read at the length seen on opening. No seeking without a usable index; one `sidx` per segment, beyond four, is not one. Encrypted files are refused. Only the first media edit is followed, in ordinary files too |
+| **An ordinary MP4's index is read whole** | `moov` lists every sample, 2 to 14 MB on a feature film, fetched before the first frame: what a `<video>` given the URL reads too. Matroska's header and index are 0.2 MB |
 | **FLAC is carried where it is taken, decoded here where it is not** | Chrome and Firefox accept FLAC in a MediaSource and get it untouched. Safari refuses it, and it is decoded by libFLAC compiled to WebAssembly (`@wasm-audio-decoders/flac`, `flacOpener` in `src/engine/ownAudio.ts`) and re-encoded like DTS. Verified against `ffmpeg astats` on 24-bit stereo, 16-bit mono and 24-bit 5.1 tracks: every channel within 0.05 dB, dialogue in the centre |
 | **A change of audio track rebuilds the player** | At the same position, directly on the new track. Refused during the film on a file without an index, where the rebuild would restart from the beginning |
 | **A file without an index cannot be seeked** | It plays from its start; see [Seek lifecycle](#seek-lifecycle) |
 | **One player per page** | The host settings, the trace and the diagnosis counters are module-wide: the engine assumes a single playback at a time |
-| **Externally drawn subtitles are not aligned** | The picture is late on the file's clock by the presentation delay (about 0.2 s on HEVC). The engine's own lines carry it; a renderer the host does not control (jellyfin-web's ASS and PGS renderers) leads the picture by that much |
+| **Externally drawn subtitles are not aligned** | The picture is late on the file's clock by the presentation delay (about 0.2 s on HEVC). The engine's own lines carry it; a renderer the host does not control (jellyfin-web's ASS and PGS renderers) leads the picture by that much. The engine's own styled renderer subtracts `presentationDelay` |
 | **A pathological file is the normal case** | Six-audio-track files mixing FLAC / AC-3 / DTS / TrueHD at 1, 6 and 8 channels, 24-bit FLAC, mono defaults, Dolby Vision 4K. Test engine changes against a file like that before believing them |
 
 ---
@@ -2453,7 +2511,8 @@ Everything is under `src/`. `src/index.ts` is the public entry point: what a hos
 | `engine/matroska.ts` | Header, tracks, index; cluster lookup by time |
 | `engine/sampleReader.ts` | Raw samples, in decode order |
 | `engine/unreadableZone.ts` | The named refusal for a stretch of the file that cannot be parsed, see [Unreadable stretches in a file](#unreadable-stretches-in-a-file) |
-| `engine/mp4Demux.ts` | MP4 input: `moov` to the same description, and `Mp4SampleReader` |
+| `engine/mp4Demux.ts` | MP4 input: track descriptions and ordinary sample tables |
+| `engine/fmp4File.ts`, `engine/fmp4Index.ts`, `engine/fmp4Boxes.ts` | Fragmented MP4 input, loaded on demand: sample reader, `sidx` and `mfra`, bounded box reading |
 | `engine/mediaFile.ts` | The one door: container detection, header, sample reader |
 | `engine/decodeOrder.ts` | Decode-time and duration reconstruction |
 | `engine/mp4Boxes.ts` | Byte-level primitives for writing MP4 boxes |

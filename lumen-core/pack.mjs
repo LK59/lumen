@@ -89,16 +89,20 @@ writeFileSync(
     {
       name: "@lk59/lumen-core",
       version,
-      description: "Lumen playback engine: plays MKV, WebM, MP4 and MOV files as they are in the browser, remuxing to Media Source and decoding TrueHD, DTS and AC-3 in WebAssembly",
-      keywords: ["video", "player", "mkv", "matroska", "webm", "mp4", "mse", "media-source", "remux", "hevc", "vp9", "dolby-vision", "truehd", "dts", "ac3", "webassembly", "webcodecs", "jellyfin"],
+      description: "Lumen playback engine: plays MKV, WebM, MP4 and MOV files as they are in the browser, remuxing to Media Source and decoding TrueHD, DTS and AC-3 in WebAssembly. Optional ready-made player and styled ASS subtitles",
+      keywords: ["video", "player", "mkv", "matroska", "webm", "mp4", "mse", "media-source", "remux", "hevc", "vp9", "dolby-vision", "truehd", "dts", "ac3", "webassembly", "webcodecs", "jellyfin", "web-component", "subtitles", "ass", "libass", "fmp4"],
       license: "MPL-2.0",
       homepage: "https://laterna.fr/en/lumen/",
       repository: { type: "git", url: "git+https://github.com/LK59/lumen.git", directory: "lumen-core" },
       bugs: "https://github.com/LK59/lumen/issues",
       type: "module",
-      exports: { ".": { types: "./types/index.d.ts", default: "./dist/lumen-core.js" }, "./dist/*": "./dist/*", "./package.json": "./package.json" },
+      // `./ass` : les sous-titres ASS avec leur style, une entrée à part que `lumen-core.js` ne charge jamais. `./player` : le
+      // lecteur et `<lumen-player>`, que `src/player/index.ts` annonce sous ce nom ; sans elle, seul `./dist/lumen-player.js`.
+      exports: { ".": { types: "./types/index.d.ts", default: "./dist/lumen-core.js" }, "./player": { types: "./types/player/index.d.ts", default: "./dist/lumen-player.js" }, "./ass": { types: "./types/subtitles-ass/index.d.ts", default: "./dist/lumen-ass.js" }, "./dist/*": "./dist/*", "./package.json": "./package.json" },
       types: "./types/index.d.ts",
-      sideEffects: false,
+      // L'entrée du lecteur enregistre `<lumen-player>` à l'import : déclarée sans effet, un empaqueteur retirait un
+      // `import "@lk59/lumen-core/player"` nu, et l'élément n'existait pas.
+      sideEffects: ["./dist/lumen-player.js"],
       files: ["dist", "types", "examples", "docs", "licenses", "THIRD-PARTY-NOTICES.md"],
       // Un nom sous un compte part en privé par défaut, et la publication est refusée.
       publishConfig: { access: "public" },

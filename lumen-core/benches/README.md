@@ -51,3 +51,25 @@ RUNS=3 lumen-core/benches/jellyfin/banc.sh
 python3 lumen-core/benches/jellyfin/resume.py lumen-core/benches/out/face-a-jellyfin.jsonl
 tools/test-jellyfin.sh down
 ```
+
+## Fragmented MP4 and MOV
+
+`fmp4-paquets.spec.ts` compares the reader with ffprobe on any file: same bytes, times and keyframes for every
+packet, then ten seeks through the index. Skipped without `FMP4_FILES`, a list of paths, each with its
+`<file>.csv` next to it (the command is at the top of the bench).
+
+In a browser, after `node build.mjs`, one browser at a time:
+
+```sh
+docker run --rm --name lumen-fmp4-browser --cpus 4 --shm-size 1g \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp -e PROFILE=chromium -e TO_THE_END=1 \
+  -v "$PWD":/app:ro -w /app mcr.microsoft.com/playwright:v1.66.1-noble \
+  node test-page/fmp4-parcours.mjs avc-sidx.mp4 avc-no-index.mp4=no-index avc-truncated.mp4=no-index encrypted.mp4=refused
+```
+
+`PROFILE` is `chromium`, `firefox` or `webkit`; `hevc-tfra.mov` needs a browser that takes HEVC. `MEDIA_ROOT` points to
+other files. With `reference=ordinary.mp4` first, an unfragmented file with the same pictures, the picture shown after each
+seek is compared with the one that file shows at the same second. `beforeFirstFrame` counts the ranges asked for by then,
+whether or not they had arrived. The server is local: read-ahead gets further than it would on a real link.
+
+`sh tests/fixtures/fmp4/generate.sh` rebuilds the fixtures. All are synthetic.

@@ -12,7 +12,6 @@ import { ID, TRACK_TYPE } from "./matroskaIds";
 import { forEachChild, readElementAt, readFloat, readString, readUint, readVarInt, readVarSize } from "./ebml";
 import type { Mp4Index } from "./mp4Demux";
 import { rememberedHeaders } from "./rememberedHeaders";
-import { isImageSubtitleCodec } from "./subtitleMarkup";
 
 export interface TrackColour {
   matrixCoefficients?: number;
@@ -107,10 +106,13 @@ export interface CuePoint {
   /** Absolute file offset of the cluster holding it. */
   clusterOffset: number;
   /**
-   * Where the block itself starts, from the cluster's first byte of content — kept for image subtitles only,
-   * the one kind of block ever read alone.
+   * Where the block itself starts, from the cluster's first byte of content — kept for subtitle tracks only, the one
+   * kind of block ever read alone: an image after a seek into its line (`pgs/blocks.ts`), a text line begun before the
+   * place reading resumes from (`subtitleLookback.ts`).
    */
   blockOffset?: number;
+  /** How long the subtitle block lasts (`CueDuration`), when the index says so; subtitle tracks only. */
+  durationUs?: number;
 }
 
 export interface MatroskaFile {
@@ -129,6 +131,12 @@ export interface MatroskaFile {
   segmentSized?: boolean;
   /** Absolute offset of the first Cluster, for playing from the start without cues. */
   firstClusterOffset: number | null;
+  /**
+   * Où commence l'élément `Attachments` (son en-tête), s'il y en a un : rien de son contenu n'est lu à l'ouverture.
+   * Les polices qu'il porte ne servent qu'aux sous-titres ASS dessinés avec leur style, une option éteinte par
+   * défaut ; elles pèsent souvent plusieurs mégaoctets. Voir `readAttachedFonts` (attachedFonts.ts).
+   */
+  attachmentsAt?: number;
   /**
    * Présent pour un MP4 seulement : où est chaque échantillon, que le fichier ne dit pas au fil de
    * la lecture comme un Matroska. Tout le reste de cette description a la même forme et le même
@@ -669,6 +677,11 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
         return "continue";
       }
 
+      case ID.Attachments:
+        // Enjambé : seule sa place est retenue (voir `MatroskaFile.attachmentsAt`).
+        file.attachmentsAt = el.offset - el.headerSize;
+        return "continue";
+
       case ID.Cluster:
         // The first cluster is where playback begins when there is no usable index. Reaching it
         // also means every header element that matters has been passed, so the walk can stop
@@ -698,6 +711,12 @@ async function readMatroska(source: ByteSource): Promise<MatroskaFile> {
       }
     }
     if (taggedDuration !== null) file.durationSeconds = taggedDuration;
+  }
+
+  // Des pièces jointes rangées après les images (ffmpeg les écrit en fin de fichier) : le SeekHead seul en dit la place.
+  if (file.attachmentsAt === undefined) {
+    const at = seekPositions.get(ID.Attachments);
+    if (at !== undefined && at < file.segmentEnd) file.attachmentsAt = at;
   }
 
   // Some muxers put Cues at the very end and only reference them from the SeekHead, so the
@@ -753,27 +772,29 @@ async function parseCues(
   segmentDataStart: number,
   file: MatroskaFile
 ): Promise<void> {
-  const imageTracks = new Set(file.tracks.filter((track) => track.type === "subtitle" && isImageSubtitleCodec(track.codecId)).map((track) => track.number));
+  const subtitleTracks = new Set(file.tracks.filter((track) => track.type === "subtitle").map((track) => track.number));
   await forEachChild(source, start, end, async (point) => {
     if (point.id !== ID.CuePoint) return "continue";
     let time = -1;
-    const positions: { track: number; clusterPosition: number; blockOffset: number }[] = [];
+    const positions: { track: number; clusterPosition: number; blockOffset: number; duration: number }[] = [];
     await forEachChild(source, point.offset, point.offset + (point.size ?? 0), async (c) => {
       if (c.id === ID.CueTime) time = readUint(await payload(source, c));
       if (c.id === ID.CueTrackPositions) {
         let track = -1;
         let clusterPosition = -1;
         let blockOffset = -1;
+        let duration = -1;
         await forEachChild(source, c.offset, c.offset + (c.size ?? 0), async (p) => {
           if (p.id === ID.CueTrack) track = readUint(await payload(source, p));
           // Only the cluster position is used: reading restarts at the cluster and runs forward
-          // to the keyframe, so the finer CueRelativePosition buys nothing — except for an image
-          // subtitle, read back alone after a seek into the middle of its line.
+          // to the keyframe, so the finer CueRelativePosition buys nothing — except for a subtitle
+          // block, read back alone after a seek into the middle of its line.
           if (p.id === ID.CueClusterPosition && clusterPosition < 0) clusterPosition = readUint(await payload(source, p));
-          if (p.id === ID.CueRelativePosition && imageTracks.has(track)) blockOffset = readUint(await payload(source, p));
+          if (p.id === ID.CueRelativePosition && subtitleTracks.has(track)) blockOffset = readUint(await payload(source, p));
+          if (p.id === ID.CueDuration && subtitleTracks.has(track)) duration = readUint(await payload(source, p));
           return "continue";
         });
-        if (track >= 0 && clusterPosition >= 0) positions.push({ track, clusterPosition, blockOffset });
+        if (track >= 0 && clusterPosition >= 0) positions.push({ track, clusterPosition, blockOffset, duration });
       }
       return "continue";
     });
@@ -781,12 +802,13 @@ async function parseCues(
     // only the first is how a seek ends up following the audio track's index into a cluster with
     // no picture to start from.
     if (time >= 0) {
-      for (const { track, clusterPosition, blockOffset } of positions) {
+      for (const { track, clusterPosition, blockOffset, duration } of positions) {
         file.cues.push({
           track,
           timeUs: Math.round((time * file.timestampScaleNs) / NS_PER_US),
           clusterOffset: segmentDataStart + clusterPosition,
           ...(blockOffset >= 0 ? { blockOffset } : {}),
+          ...(duration >= 0 ? { durationUs: Math.round((duration * file.timestampScaleNs) / NS_PER_US) } : {}),
         });
       }
     }

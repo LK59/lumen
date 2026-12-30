@@ -4,6 +4,7 @@
 import type { ErrorCode } from "./errorCode";
 import type { PlayerWarning } from "./playerWarning";
 import type { TrackedCue } from "./remuxer";
+import type { StyledBlock } from "./styledSubtitles";
 
 /** Ce que la ligne `stop` apprend des reprises de la séance — voir `MseSource.recoveryFacts`. */
 export interface RecoveryFacts {
@@ -53,6 +54,8 @@ export interface MseCallbacks {
   onUnreadableZone?: (event: UnreadableZoneEvent) => void;
   /** Subtitle lines found in the stretch of file just read, already timed on the player's clock. */
   onSubtitles?: (cues: TrackedCue[]) => void;
+  /** Les blocs ASS/SSA entiers du même passage, sur l'horloge du fichier (styledSubtitles.ts). */
+  onStyledSubtitles?: (blocks: StyledBlock[]) => void;
   /** Something was refused but playback continues — a seek the file cannot serve, typically. */
   onWarning?: (warning: PlayerWarning) => void;
   /**

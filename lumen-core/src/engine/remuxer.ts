@@ -16,6 +16,7 @@ import { effectivePceAnswer, notePceDecision, primePceProbe, resetPceCopyState }
 import { codecCopyRefused, forgetCopy, noteCodecCopy } from "./copyRefusal";
 import { deriveDurations, assignDecodeTimes } from "./decodeOrder";
 import { subtitleText, TEXT_SUBTITLE_CODECS, type SubtitleCue } from "./subtitleMarkup";
+import { isStyledCodec, MAX_STYLED_BLOCK_BYTES, type StyledBlock } from "./styledSubtitles";
 import { av1CodecString, joinBytes, strayUnits, avcCodecString, hevcCodecString, isRandomAccessPoint, isRaslPicture, nalLengthSize, dolbyVisionCodecString, withCappedLightLevels } from "./codecConfig";
 import type { MatroskaFile, MatroskaTrack, MediaSample, TrackColour } from "./matroska";
 import { clusterOffsetForTime, cueTimeAfter, cueTimeAtOrBefore } from "./matroska";
@@ -42,6 +43,7 @@ import { containerAccepts } from "./mseSource";
 import { askVorbis } from "./vorbisAudio";
 import { createSampleReader, type MediaSampleReader } from "./mediaFile";
 import type { ByteSource } from "./byteSource";
+import { linesBefore, readLines } from "./subtitleLookback";
 
 /** Microseconds — Matroska's own precision, so sample times are copied rather than rescaled. */
 const TIMESCALE = 1_000_000;
@@ -145,6 +147,11 @@ export interface RemuxSegment {
    * on at speed, so a change of subtitles came with a second of fast-forward.
    */
   subtitles: TrackedCue[];
+  /**
+   * Les blocs ASS/SSA du même passage, entiers et sur l'horloge du fichier, pour un moteur qui dessine leur style
+   * (styledSubtitles.ts). Absent quand le passage n'en a pas : les fichiers sans ASS ne voient rien changer.
+   */
+  styled?: StyledBlock[];
   /** Presentation time of the end of this segment, in seconds. */
   endSeconds: number;
 }
@@ -1220,6 +1227,7 @@ export class Remuxer {
     this.pendingAudio = [];
     this.audioEndUs = null;
     this.pendingSubtitles = [];
+    this.lookBack(from, seconds);
     this.strayAhead = [];
     // The group being handed over piece by piece is abandoned with everything else.
     this.emitted = 0;
@@ -1235,6 +1243,34 @@ export class Remuxer {
     // Decode times restart at the seek point so the segments land where the player expects them,
     // rather than continuing a timeline that no longer matches the media.
     this.videoDecodeTime = Math.round(seconds * TIMESCALE);
+  }
+
+  /**
+   * Les répliques encore à l'écran à `seconds` que la lecture repartant de `from` ne verra pas : relues seules par
+   * l'index (subtitleLookback.ts), sans attendre, et rendues avec le segment qui suit leur arrivée. Rien à lire le plus
+   * souvent : ni piste de texte, ni réplique en cours. Une réplique déjà rendue est relue quand même : le lecteur écarte
+   * celles qu'il a, et il est seul à savoir lesquelles il a gardées (`collect`, 600 au plus) — retenues ici comme
+   * « déjà vues », elles manquaient au retour en arrière dans un long film.
+   */
+  private lookBack(from: number, seconds: number): void {
+    if (this.subtitleNumbers.size === 0) return;
+    const atUs = Math.round(seconds * 1e6);
+    const cues = linesBefore(this.file, new Set(this.subtitleNumbers.keys()), from, atUs);
+    if (cues.length === 0) return;
+    void readLines(this.source, this.file, cues, atUs, SUBTITLE_FALLBACK_SECONDS * 1e6)
+      .then((lines) => {
+        // Même arrivées après un autre saut, elles restent justes : une réplique est rangée à son instant, et le lecteur
+        // écarte celles qu'il a déjà. Une reprise juste après l'ouverture (`seekTo(readUpTo)`) les aurait jetées.
+        if (this.closed) return;
+        const waiting = new Set(this.pendingSubtitles.map((sample) => `${sample.trackNumber}:${sample.timestampUs}`));
+        for (const line of lines) {
+          const key = `${line.trackNumber}:${line.timestampUs}`;
+          if (!waiting.has(key)) this.pendingSubtitles.push(line);
+        }
+        trace(`sous-titres : ${lines.length} réplique(s) commencée(s) avant la reprise, relue(s) par l'index`);
+      })
+      // Une réplique perdue, pas la lecture : un réseau coupé ou un index faux ne coûtent que celle-là.
+      .catch(() => {});
   }
 
   /** Le lecteur repart de cet octet : ce qu'on savait du silence de la piste copiée n'y vaut plus. */
@@ -1353,19 +1389,21 @@ export class Remuxer {
       this.tailDone = true;
       const audio = await this.buildTranscodedAudio(Infinity);
       const subtitles = this.buildSubtitles();
+      const styled = this.buildStyled();
       this.pendingSubtitles = [];
-      return { video: [], audio, subtitles, endSeconds: this.videoDecodeTime / TIMESCALE };
+      return { video: [], audio, subtitles, ...styled, endSeconds: this.videoDecodeTime / TIMESCALE };
     }
 
     const video = this.buildVideo();
     // Built after the video, because the stretch it has to cover is what the video just settled.
     const audio = this.transcoder ? await this.buildTranscodedAudio() : this.buildAudio();
     const subtitles = this.buildSubtitles();
+    const styled = this.buildStyled();
     const endUs = this.videoDecodeTime;
 
     this.pendingAudio = [];
     this.pendingSubtitles = [];
-    return { video, audio, subtitles, endSeconds: endUs / TIMESCALE };
+    return { video, audio, subtitles, ...styled, endSeconds: endUs / TIMESCALE };
   }
 
   /** Reads until a fragment's worth of pictures is settled, or the group ends. */
@@ -1517,6 +1555,27 @@ export class Remuxer {
   }
 
   /**
+   * Les blocs ASS/SSA en attente, entiers, sur l'horloge du fichier : `{ styled }`, ou rien s'il n'y en a pas.
+   *
+   * Pris avant le filtre de `buildSubtitles`, qui écarte un bloc sans texte une fois le balisage retiré : un panneau
+   * dessiné (`{\p1}m 0 0 l …`) n'a pas de texte, et c'est justement ce qu'un moteur de rendu ASS doit recevoir.
+   */
+  private buildStyled(): { styled?: StyledBlock[] } {
+    let styled: StyledBlock[] | undefined;
+    for (const sample of this.pendingSubtitles) {
+      const track = this.subtitleNumbers.get(sample.trackNumber);
+      if (!track || !isStyledCodec(track.codecId) || sample.data.length > MAX_STYLED_BLOCK_BYTES) continue;
+      (styled ??= []).push({
+        track: sample.trackNumber,
+        startMs: Math.round(sample.timestampUs / 1000),
+        durationMs: sample.durationUs !== null ? Math.round(sample.durationUs / 1000) : null,
+        data: new TextDecoder().decode(sample.data),
+      });
+    }
+    return styled ? { styled } : {};
+  }
+
+  /**
    * Sound that had to be decoded and encoded again, cut to this segment.
    *
    * Asked for by time rather than handed packets: the transcoder reads the file itself, through
@@ -1650,6 +1709,7 @@ export class Remuxer {
     this.pendingAudio = [];
     this.audioEndUs = null;
     this.pendingSubtitles = [];
+    this.lookBack(from, this.seekTargetUs / 1e6);
     this.strayAhead = [];
     trace(
       `index : rien où démarrer avant ${(this.seekTargetUs / 1e6).toFixed(1)} s, ` +

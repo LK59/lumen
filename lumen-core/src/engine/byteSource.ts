@@ -71,6 +71,13 @@ export interface ByteSource {
    * lecture garde sur l'appareil (`keepOnStop`). Optionnel : une source en mémoire n'a rien à garder.
    */
   held?(): HeldBytes | null;
+  /**
+   * Cette plage est-elle en mémoire, ou déjà demandée ? Avec `readExactly`, ce qu'il faut pour lire un petit
+   * en-tête loin du reste (un `moof`, fmp4Boxes.ts) sans emmener le mégaoctet qui l'entoure. Optionnels.
+   */
+  inHand?(offset: number, length: number): boolean;
+  /** Cette plage et rien de plus, bornes comprises. */
+  readExactly?(start: number, end: number): Promise<Uint8Array>;
   /** Releases any pending work. Safe to call twice. */
   close(): void;
 }
@@ -1297,6 +1304,13 @@ export class HttpByteSource implements ByteSource {
       this.inflight.delete(index);
     }
     this.unasked.clear();
+  }
+
+  inHand(offset: number, length: number): boolean {
+    for (let index = Math.floor(offset / CHUNK_SIZE); index * CHUNK_SIZE < offset + length; index++) {
+      if (!this.chunks.has(index) && !this.reserve.has(index) && !this.inflight.has(index)) return false;
+    }
+    return true;
   }
 
   /** Cette plage et rien de plus, sans la garder — voir `ThriftySource`. */

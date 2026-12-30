@@ -162,6 +162,7 @@ describe("un MP4 dans le remultiplexeur", () => {
     const refAudio = reference.filter((p) => p.stream === 1);
     expect(out.audio).toHaveLength(refAudio.length);
     out.audio.forEach((sample, i) => {
+      expect(sample.data).toEqual(fileBytes.subarray(refAudio[i].pos, refAudio[i].pos + refAudio[i].size));
       expect(sample.size).toBe(refAudio[i].size);
       expect(Math.abs(sample.decode - delayUs - (refAudio[i].pts * 1e6) / 48000)).toBeLessThanOrEqual(1);
     });

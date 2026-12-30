@@ -161,14 +161,15 @@ const containers = new Map<string, "mp4" | "matroska">();
 const REMEMBERED_CONTAINERS = 16;
 
 /**
- * Le lecteur d'échantillons qui va avec ce fichier, parti de `startOffset`.
+ * Le lecteur d'échantillons qui va avec ce fichier, parti de `startOffset`. Un MP4 fragmenté apporte
+ * le sien (`Mp4Index.fragments`), chargé seulement quand un tel fichier s'ouvre.
  *
  * `options` ne concerne que le Matroska (`SampleReaderOptions`, la zone illisible, §93) : un MP4
  * est lu par son index d'échantillons, sans en-tête à analyser en chemin — des octets abîmés dans
  * son `mdat` n'y ont pas d'équivalent détectable.
  */
 export function createSampleReader(source: ByteSource, file: MatroskaFile, startOffset: number, options?: SampleReaderOptions): MediaSampleReader {
-  if (file.mp4) return new Mp4SampleReader(source, file, startOffset);
+  if (file.mp4) return file.mp4.fragments?.(source, startOffset) ?? new Mp4SampleReader(source, file, startOffset);
   const reader = new SampleReader(source, file, startOffset, options);
   const listener = options?.unreadable === "throw" ? imageListeners.get(source) : undefined;
   if (listener) {
