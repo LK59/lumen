@@ -7,16 +7,35 @@ tags of this repository. Only [`src/index.ts`](../src/index.ts) is the contract:
 **The rule.** Whatever is added for slow connections is an option, off by default, listed here under *New, off by default*.
 Fixes are not options: the ones a host can notice are under *Behaviour*.
 
-**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.30 is the engine
-of Lumen 0.1.30.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
-be edited: `^0.1.30` never brings you a breaking change. A type that becomes stricter counts as one.
+**Version numbers.** The npm package carries the plugin's version without its fourth number: `lumen-core` 0.1.31 is the engine
+of Lumen 0.1.31.0. From 0.1.22 on, the third number changes for fixes and additions, the second when code that worked has to
+be edited: `^0.1.31` never brings you a breaking change. A type that becomes stricter counts as one.
 
 **When you update**, with npm, there is nothing else to do than install. From the sources, take the engine's whole `src/` at one version, with the four files served as they are
 (`truehdWorker.mjs`, `truehd-wasm.mjs`, `ac3dts-wasm.mjs`, `aac-wasm.mjs`): the bundle and those files go together. Their
-names, and `build.mjs`, have not changed since before 0.1.18.0. Change `configureHost({ build })` too: what the engine
+names have not changed since before 0.1.18.0; `build.mjs` changed in 0.1.31.0, take it too. Change `configureHost({ build })` too: what the engine
 remembers about a browser is tied to it. If your own type check covers these sources, include `src/types/` and use
 TypeScript 6: version 5.9 reports two errors in `audioTranscode.ts`, the same ones since before 0.1.18.0.
 A host that remembers which files were refused should forget them at each update.
+
+## 0.1.31.0
+
+One fix in the package, nothing to edit.
+
+**Package.**
+- **The TrueHD and AC-3/DTS decoders are no longer emitted twice by bundlers.** The worker was given their address, and the
+  main-thread fallback imported the same files: Vite, webpack and Next.js made a file of the first and a chunk of the second. There, both
+  now use the address. A Vite build is 1.5 MB smaller (0.66 MB compressed), and so is the cache of an application that
+  precaches its files. A film never downloaded both. The decoders are the same files, byte for byte, and so is the decoded sound.
+  Thanks to the author of [Seedy](https://github.com/Arkmind/seedy) for the report.
+- **With esbuild or Rollup alone, nothing changes.** They do not follow `new URL("./file", import.meta.url)`, and keep the decoders as
+  imported chunks: the sound is decoded on the main thread. To decode in the worker, copy `truehdWorker.mjs`, `truehd-wasm.mjs`
+  and `ac3dts-wasm.mjs` from the package's `dist/` next to your bundle.
+
+**Behaviour.**
+- A server that sends `.mjs` files with the wrong type still gets its sound: the browser refuses the worker, and the fallback reads
+  the decoder again and imports it as JavaScript, from a `blob:` address. Under a Content Security Policy that needs `script-src blob:`;
+  sending `.mjs` as `text/javascript` is better, and keeps the decoding in the worker.
 
 ## 0.1.30.0
 

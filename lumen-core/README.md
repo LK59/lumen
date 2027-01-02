@@ -62,8 +62,9 @@ run npm run pack       # dist/, then npm/: the contents of the npm package
 
 `build.mjs` produces `dist/lumen-core.js` (an ES module) and its chunks, and copies next to them, **byte for
 byte**, the worker and the WebAssembly modules the engine loads by URL. It then reads back what it emitted and
-fails if a URL named by the code does not exist in `dist/`, if a copied file differs from its source, or if a
-decoder was duplicated into a chunk. `dist/` is served as it is, flat, from a single folder.
+fails if a URL named by the code does not exist in `dist/`, if a copied file differs from its source, if a
+decoder was duplicated into a chunk, or if a file is named both by `new URL()` and by `import()`, which a bundler would emit
+twice (the one guarded form that bundlers drop aside). `dist/` is served as it is, flat, from a single folder.
 
 ## Using it
 

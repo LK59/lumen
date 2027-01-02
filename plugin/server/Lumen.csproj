@@ -5,9 +5,9 @@
     <RootNamespace>Lumen.Jellyfin</RootNamespace>
     <AssemblyName>Lumen</AssemblyName>
     <!-- Quatre nombres : Jellyfin compare les versions de plugin ainsi, et nomme le dossier d'après elles. -->
-    <Version>0.1.30.0</Version>
+    <Version>0.1.31.0</Version>
     <!-- Ce que cette version change, en une ligne : repris dans le manifeste du dépôt de plugins. -->
-    <PackageReleaseNotes>Fragmented MP4 and MOV files now play through Lumen instead of being handed back, and a seek made just after pausing is no longer undone.</PackageReleaseNotes>
+    <PackageReleaseNotes>For other apps that use the engine: its TrueHD and DTS decoders are no longer included twice in their builds. Playback in Jellyfin is the same as in 0.1.30.</PackageReleaseNotes>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/LK59/lumen/main/plugin/logo.png",
     "versions": [
       {
+        "version": "0.1.31.0",
+        "changelog": "For other apps that use the engine: its TrueHD and DTS decoders are no longer included twice in their builds. Playback in Jellyfin is the same as in 0.1.30.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/LK59/lumen/main/releases/lumen_0.1.31.0.zip",
+        "checksum": "c8db703cacfd51211ec5bcc158978eb1",
+        "timestamp": "2027-01-02T19:42:56Z"
+      },
+      {
         "version": "0.1.30.0",
         "changelog": "Fragmented MP4 and MOV files now play through Lumen instead of being handed back, and a seek made just after pausing is no longer undone.",
         "targetAbi": "10.10.0.0",

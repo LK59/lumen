@@ -112,11 +112,15 @@ show as plain text. See [styled subtitles](https://github.com/LK59/lumen/blob/ma
 
 ## Bundlers
 
-Nothing to configure in Vite or webpack 5: both were tried, in development for Vite and in production for both. The engine loads
-its decoders by URL, relative to its own module, so without a bundler serve the `dist/` folder whole and flat. Its `.mjs`
+Nothing to configure in Vite, webpack 5 or Next.js (Turbopack): all were tried in production, and Vite in development. The engine
+loads its decoders by URL, relative to its own module. esbuild and Rollup alone do not follow these URLs, nor does
+Vite 7 in development: TrueHD, DTS and AC-3 are then decoded on the main thread. With the first two, to decode
+them in a worker, copy `truehdWorker.mjs`, `truehd-wasm.mjs` and `ac3dts-wasm.mjs` from `dist/` next to your bundle.
+Without a bundler, serve the `dist/` folder whole and flat. Its `.mjs`
 files must be sent as `text/javascript`: some nginx images do not know the extension, and browsers then refuse them.
 
-With a Content Security Policy, decoding audio needs `worker-src blob:` and `script-src 'wasm-unsafe-eval'`.
+With a Content Security Policy, decoding audio needs `script-src 'self' 'wasm-unsafe-eval'` and `worker-src 'self' blob:`. Without `'self'` in the
+second, the worker does not start and the sound is decoded on the main thread.
 
 ## What it plays
 
@@ -166,11 +170,11 @@ new ones may be added, so keep a default case.
 
 ## Versions
 
-The package follows the plugin: `lumen-core` 0.1.30 is the engine of Lumen 0.1.30.0. The contract is what the package
+The package follows the plugin: `lumen-core` 0.1.31 is the engine of Lumen 0.1.31.0. The contract is what the package
 exports, nothing else.
 
-- The **third** number changes for fixes and additions: `^0.1.30` receives them.
-- The **second** number changes when code that worked has to be edited: `^0.1.30` does not receive it.
+- The **third** number changes for fixes and additions: `^0.1.31` receives them.
+- The **second** number changes when code that worked has to be edited: `^0.1.31` does not receive it.
 - Each version says what a host can notice in the
   [notes for integrators](https://github.com/LK59/lumen/blob/main/lumen-core/docs/INTEGRATORS.md).
 

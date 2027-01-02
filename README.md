@@ -207,7 +207,7 @@ Then install **Lumen** from the catalog, restart Jellyfin, and reload the web cl
 - Open the web client over **HTTPS** or on `localhost`. Browsers only expose the audio encoder in a secure
   context: over plain HTTP, files whose audio must be transcoded go to the regular player.
 - Transcoding audio needs a browser with an audio encoder, which in Safari means version 26 or later.
-- If your reverse proxy sets a Content Security Policy, decoding audio needs `worker-src blob:` and
+- If your reverse proxy sets a Content Security Policy, decoding audio needs `worker-src 'self' blob:` and
   `script-src 'wasm-unsafe-eval'`. Without them Lumen still plays the files whose audio it can copy and hands
   the others back.
 
